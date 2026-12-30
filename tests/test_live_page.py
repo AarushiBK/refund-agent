@@ -57,7 +57,10 @@ class LivePageTest(unittest.TestCase):
         patch.object(tickets, "LIVE_CHECK_FINGERPRINT", tickets.fingerprint(ROWS)).start()
         self.model = patch.object(agent, "_classify", return_value="damaged").start()
         # The page swaps these on startup; patching restores them after each test.
-        for module, name in [(llm, "classify"), (services, "get_order"), (services, "send_message")]:
+        for module, name in [
+            (llm, "classify"), (services, "get_order"),
+            (services, "send_message"), (services, "create_refund"),
+        ]:
             patch.object(module, name, getattr(module, name)).start()
         self.payments = []
         real = services.send_payment
@@ -186,13 +189,15 @@ class LivePageTest(unittest.TestCase):
         self.start()
         form = self.form("T1")
         code = f"""
-import os, signal
-from live_page import tickets
+import time
+from live_page import agent, tickets
 from live_page.app import create_app
-from refund_agent import services
 tickets.LIVE_CHECK_FINGERPRINT = {tickets.LIVE_CHECK_FINGERPRINT!r}
-services.create_refund = lambda *args: os.kill(os.getpid(), signal.SIGKILL)
-create_app().test_client().post("/tickets/T1/approve", data={form!r}, auth=("me", {PASSWORD!r}))
+agent.CRASH_DELAY = 0
+create_app().test_client().post(
+    "/tickets/T1/approve-then-crash", data={form!r}, auth=("me", {PASSWORD!r})
+)
+time.sleep(30)
 """
         killed = subprocess.run(
             [sys.executable, "-c", code], cwd=ROOT, env={**os.environ, **self.env},

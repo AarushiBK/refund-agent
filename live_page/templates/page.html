@@ -24,6 +24,7 @@ dl { display:grid; grid-template-columns:auto 1fr; gap:2px 14px; margin:0 } dt {
 form { display:inline } .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:auto }
 button, select { font:inherit; padding:8px 16px; border-radius:7px; border:1px solid var(--line); background:var(--card); color:var(--ink) }
 button { cursor:pointer; font-weight:600 } button.go { background:var(--go); border-color:var(--go); color:#fff }
+button.test { font-weight:400; font-size:.85rem; color:var(--soft) }
 button:focus-visible, summary:focus-visible, select:focus-visible { outline:3px solid #4a8fe0; outline-offset:2px }
 details { padding:0; margin-bottom:8px } summary { cursor:pointer; padding:12px 16px } summary b { margin-right:10px }
 .scroll { overflow-x:auto; padding:0 16px 14px } table { border-collapse:collapse; width:100%; font-size:.9rem }
@@ -41,7 +42,7 @@ code { font-size:.88em; overflow-wrap:anywhere } td code { white-space:nowrap } 
 {% if view['values'].category %}<dt>Category</dt><dd>{{ view['values'].category|replace("_", " ") }}</dd>{% endif %}
 </dl><p class="soft">“{{ view.ticket.message }}”</p>{% endmacro %}
 
-<header><h1>Refund agent</h1><span class="version">{{ version }}</span><span class="soft">Payments are simulated. No real money moves.</span></header>
+<header><h1>Refund agent</h1><span class="version">{{ version }}</span><span class="soft">Payments are simulated. No real money moves. Server process {{ process }}.</span></header>
 {% if temporary %}<p class="note"><b>Storage here is temporary.</b> A restart erases the checkpoints and the ledger, so tickets start over and could be paid again.</p>{% endif %}
 {% for message in get_flashed_messages() %}<p class="note" role="status">{{ message }}</p>{% endfor %}
 {% if problem %}<p class="note"><b>No tickets loaded.</b> {{ problem }}</p>{% else %}
@@ -56,7 +57,7 @@ code { font-size:.88em; overflow-wrap:anywhere } td code { white-space:nowrap } 
 <h2>Waiting for your approval ({{ approvals|length }})</h2>
 {% if approvals %}<div class="cards">{% for view in approvals %}
 <section class="card"><h3>{{ view.ticket.ticket_id }}</h3><div class="amount">{{ view['values'].amount_cents|money }}</div>
-{{ facts(view) }}<div class="actions">{{ button(view, "approve", "Approve " ~ view['values'].amount_cents|money, "go") }}{{ button(view, "reject", "Reject") }}</div></section>
+{{ facts(view) }}<div class="actions">{{ button(view, "approve", "Approve " ~ view['values'].amount_cents|money, "go") }}{{ button(view, "reject", "Reject") }}{{ button(view, "approve-then-crash", "Approve, then crash (test)", "test") }}</div></section>
 {% endfor %}</div>{% else %}<p class="soft">Nothing is waiting for approval.</p>{% endif %}
 
 {% if others %}<h2>Needs attention ({{ others|length }})</h2><div class="cards">{% for view in others %}

@@ -143,6 +143,9 @@ and then `retry T3`.
 - Tickets run up to `approval_gate`. Nothing is paid until someone clicks Approve.
 - A ticket asking for more than its order total is declined and never reaches the agent.
 - `issue_refund` checks the ledger first and pays under the key `refund-<ticket_id>`.
+- **Approve, then crash (test)** kills the program after the approval is saved and before
+  the payment. The server process number changes, the ticket shows as stopped, and Resume
+  pays it once without asking for approval again.
 - The trace shows every saved checkpoint for each `ticket_id`.
 - Payments and messages are simulated, and delivery dates are assumed.
 

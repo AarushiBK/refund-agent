@@ -3,8 +3,10 @@
 import hashlib
 import logging
 import os
+import signal
 import sqlite3
 import threading
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -24,6 +26,8 @@ MODEL_TIME_LIMIT = 90  # seconds
 
 log = logging.getLogger(__name__)
 _classify = llm.classify
+_create_refund = services.create_refund
+CRASH_DELAY = 3  # seconds, so the browser gets its answer before the program dies
 
 
 def agent_fingerprint() -> str:
@@ -62,6 +66,16 @@ class Runner:
             order = orders.get(order_id)
             return order and {**order, "refunded": services.refund_status(order_id) == "paid"}
 
+        self._crash_on = None
+
+        def create_refund(ticket_id: str, *args):
+            """The first thing issue_refund does, so the approval is already saved."""
+            if ticket_id == self._crash_on:
+                time.sleep(CRASH_DELAY)
+                os.kill(os.getpid(), signal.SIGKILL)
+            return _create_refund(ticket_id, *args)
+
+        services.create_refund = create_refund
         # v1.0.0's stand-in for payments stays as it is: no real money moves.
         services.get_order = get_order
         services.send_message = lambda shopper, text: None  # Shown on the page instead.
@@ -114,6 +128,24 @@ class Runner:
                 return False
             self._invoke(graph, ticket_id, Command(resume=value))
             return True
+
+    def approve_then_crash(self, ticket_id: str, checkpoint_id: str) -> bool:
+        """Testing: approve, then kill this process just before the payment starts."""
+        if self.starting or any(lock.locked() for lock in self._locks.values()):
+            return False  # Don't take other tickets down too.
+
+        def work():
+            self._crash_on = ticket_id
+            try:
+                self.answer(ticket_id, "approval_gate", checkpoint_id, True)
+            finally:
+                self._crash_on = None
+
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        while thread.is_alive() and not self.running(ticket_id):
+            time.sleep(0.01)
+        return True
 
     def resume(self, ticket_id: str) -> bool:
         """Continue a ticket that stopped partway, from its last checkpoint."""
