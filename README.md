@@ -6,6 +6,8 @@ pausing for a person before any refund is issued.
 ```mermaid
 flowchart TD
     START([start]) --> classify_ticket --> check_order --> decide_refund
+    classify_ticket -. not a refund request? .-> review_category["review_category (pauses for a person)"]
+    review_category -.-> check_order
     decide_refund --> approval_gate["approval_gate (pauses for a person)"]
     approval_gate --> issue_refund --> notify_shopper --> END([end])
     issue_refund -. payment unclear .-> flag_for_human["flag_for_human (pauses for a person)"]
@@ -20,7 +22,8 @@ flowchart TD
 | `decide_refund` | Applies the refund policy in code. |
 | `approval_gate` | Pauses for approval if a refund is due. Denials pass through. |
 | `issue_refund` | Issues an approved refund, at most once per order. Otherwise does nothing. |
-| `flag_for_human` | Fallback: pauses when a payment was started but its result is unknown. |
+| `review_category` | Side step: pauses for a person to check tickets the model thinks aren't refund requests. |
+| `flag_for_human` | Side step: pauses when a payment was started but its result is unknown. |
 | `notify_shopper` | Tells the shopper the outcome. |
 
 The order, payment and messaging systems are stand-ins in `refund_agent/services.py`:
@@ -80,6 +83,21 @@ python -m refund_agent approve T1    # or: reject T1
 
 If a step fails, such as a network error, fix the cause and run
 `python -m refund_agent retry T1`. It continues from the failed step.
+
+To see every unfinished ticket and the command that continues it:
+
+```sh
+python -m refund_agent waiting
+```
+
+If the model thinks a ticket isn't a refund request, a person confirms or corrects it
+before the shopper gets an answer. A corrected ticket still goes through the refund
+policy and approval.
+
+```sh
+python -m refund_agent classify T1 damaged                 # it was a refund request
+python -m refund_agent classify T1 not_a_refund_request    # the model was right
+```
 
 Each step is printed as it finishes, and `status` draws the flowchart with the
 ticket's current position.

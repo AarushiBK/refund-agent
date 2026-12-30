@@ -18,7 +18,8 @@ NODES = {
     "notify_shopper": nodes.notify_shopper,
 }
 MIDDLE_NODES = list(NODES)[1:-1]
-FALLBACK_NODE = "flag_for_human"
+# Steps that only some tickets visit, and the main step each one follows.
+SIDE_NODES = {"review_category": "classify_ticket", "flag_for_human": "issue_refund"}
 DURING_PAYMENT = "during_payment"
 FAIL_POINTS = [*MIDDLE_NODES, DURING_PAYMENT]
 
@@ -35,8 +36,12 @@ def crash_during_payment(state: RefundState) -> dict:
     raise DeliberateFailure("crashed during payment on purpose (--fail-at)")
 
 
+def after_classify_ticket(state: RefundState) -> str:
+    return "review_category" if state["category"] == "not_a_refund_request" else "check_order"
+
+
 def after_issue_refund(state: RefundState) -> str:
-    return FALLBACK_NODE if state["needs_human"] else "notify_shopper"
+    return "flag_for_human" if state["needs_human"] else "notify_shopper"
 
 
 def after_flag_for_human(state: RefundState) -> str:
@@ -61,18 +66,26 @@ def build_graph(checkpointer, fail_at: str | None = None):
             steps["issue_refund"] = crash_during_payment
         else:
             steps[fail_at] = failing_node(fail_at)
+    steps["review_category"] = nodes.review_category
+    steps["flag_for_human"] = nodes.flag_for_human
+
     builder = StateGraph(RefundState)
-    notify_shopper = steps.pop("notify_shopper")
-    builder.add_sequence(list(steps.items()))
-    builder.add_node("notify_shopper", notify_shopper)
-    builder.add_node(FALLBACK_NODE, nodes.flag_for_human)
-    builder.add_conditional_edges(
-        "issue_refund", after_issue_refund, [FALLBACK_NODE, "notify_shopper"]
-    )
-    builder.add_conditional_edges(
-        FALLBACK_NODE, after_flag_for_human, ["issue_refund", "notify_shopper"]
-    )
+    for name, node in steps.items():
+        builder.add_node(name, node)
     builder.add_edge(START, "classify_ticket")
+    builder.add_conditional_edges(
+        "classify_ticket", after_classify_ticket, ["review_category", "check_order"]
+    )
+    builder.add_edge("review_category", "check_order")
+    builder.add_edge("check_order", "decide_refund")
+    builder.add_edge("decide_refund", "approval_gate")
+    builder.add_edge("approval_gate", "issue_refund")
+    builder.add_conditional_edges(
+        "issue_refund", after_issue_refund, ["flag_for_human", "notify_shopper"]
+    )
+    builder.add_conditional_edges(
+        "flag_for_human", after_flag_for_human, ["issue_refund", "notify_shopper"]
+    )
     builder.add_edge("notify_shopper", END)
     return builder.compile(checkpointer=checkpointer)
 
@@ -82,6 +95,11 @@ def open_graph(fail_at: str | None = None) -> Iterator:
     path = services.data_dir() / "checkpoints.sqlite"
     with SqliteSaver.from_conn_string(str(path)) as checkpointer:
         yield build_graph(checkpointer, fail_at)
+
+
+def ticket_ids(graph) -> list[str]:
+    checkpoints = graph.checkpointer.list(None)
+    return sorted({c.config["configurable"]["thread_id"] for c in checkpoints})
 
 
 def thread_config(ticket_id: str) -> dict:

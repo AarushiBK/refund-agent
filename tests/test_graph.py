@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import sqlite3
 import tempfile
@@ -7,6 +9,7 @@ from unittest.mock import patch
 from langgraph.types import Command
 
 from refund_agent import nodes, services
+from refund_agent.__main__ import show_waiting
 from refund_agent.graph import MIDDLE_NODES, DeliberateFailure, open_graph, thread_config
 
 NODES = [
@@ -49,12 +52,14 @@ class RefundGraphTest(unittest.TestCase):
         with open_graph() as graph:
             edges = {(e.source, e.target) for e in graph.get_graph().edges}
         path = ["__start__", *NODES, "__end__"]
-        fallback = {
+        side_steps = {
+            ("classify_ticket", "review_category"),
+            ("review_category", "check_order"),
             ("issue_refund", "flag_for_human"),
             ("flag_for_human", "issue_refund"),
             ("flag_for_human", "notify_shopper"),
         }
-        self.assertEqual(edges, set(zip(path, path[1:])) | fallback)
+        self.assertEqual(edges, set(zip(path, path[1:])) | side_steps)
 
     def test_approval_survives_reopening_the_database(self):
         self.assertEqual(self.start().next, ("approval_gate",))
@@ -173,6 +178,50 @@ class RefundGraphTest(unittest.TestCase):
         self.flag_ticket()
         self.start("T2")
         self.assertIsNone(self.invoke("T2", Command(resume=True)).values["refund_id"])
+
+    def test_person_corrects_a_missed_refund_request(self):
+        self.classify.return_value = "not_a_refund_request"
+        self.assertEqual(self.start().next, ("review_category",))
+        self.send.assert_not_called()
+        # The corrected ticket still needs approval before any money moves.
+        corrected = self.invoke("T1", Command(resume="damaged"))
+        self.assertEqual(corrected.next, ("approval_gate",))
+        self.assertEqual(corrected.values["category"], "damaged")
+
+    def test_person_confirms_it_is_not_a_refund_request(self):
+        self.classify.return_value = "not_a_refund_request"
+        self.start()
+        self.assertEqual(self.invoke("T1", Command(resume=True)).next, ("review_category",))
+        done = self.invoke("T1", Command(resume="not_a_refund_request"))
+        self.assertEqual(done.next, ())
+        self.assertIsNone(done.values["refund_id"])
+        self.send.assert_called_once()
+
+    def waiting(self):
+        output = io.StringIO()
+        with open_graph() as graph, contextlib.redirect_stdout(output):
+            show_waiting(graph)
+        return output.getvalue()
+
+    def test_waiting_lists_only_unfinished_tickets(self):
+        self.assertIn("No tickets", self.waiting())
+        self.flag_ticket()
+        self.start("finished", "A101", "kim@example.com")
+        self.start("approval")
+        self.classify.return_value = "not_a_refund_request"
+        self.start("category")
+        with self.assertRaises(DeliberateFailure):
+            self.invoke("category", Command(resume="damaged"), "check_order")
+        self.start("category2")
+        output = self.waiting()
+        self.assertNotIn("finished", output)
+        for line in [
+            "T1: payment unclear",
+            "approval: refund needs approval",
+            "category: stopped before check_order",
+            "category2: category needs checking",
+        ]:
+            self.assertIn(line, output)
 
     def test_refunds_from_an_older_database_stay_paid(self):
         conn = sqlite3.connect(services.data_dir() / "refunds.sqlite")

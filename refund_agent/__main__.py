@@ -1,4 +1,4 @@
-"""Command line: python -m refund_agent {start,approve,reject,resolve,retry,status}"""
+"""Command line: python -m refund_agent {start,classify,approve,reject,resolve,retry,status,waiting}"""
 
 import argparse
 import json
@@ -6,31 +6,36 @@ import sys
 
 from langgraph.types import Command
 
-from .graph import FAIL_POINTS, FALLBACK_NODE, NODES, open_graph, thread_config
+from .graph import FAIL_POINTS, NODES, SIDE_NODES, open_graph, thread_config, ticket_ids
+from .llm import CATEGORIES
 
 
-def waiting_for_approval(snapshot) -> bool:
-    return bool(snapshot.interrupts) and snapshot.next[0] == "approval_gate"
+# What a ticket paused at each step needs, and the commands that continue it.
+PAUSES = {
+    "review_category": ("category needs checking", "classify {id} CATEGORY"),
+    "approval_gate": ("refund needs approval", "approve {id}  or  reject {id}"),
+    "flag_for_human": ("payment unclear", "resolve {id} --paid  or  resolve {id} --not-paid"),
+}
 
 
-def flagged(snapshot) -> bool:
-    return bool(snapshot.interrupts) and snapshot.next[0] == FALLBACK_NODE
+def paused_at(snapshot) -> str | None:
+    """The step where the ticket is waiting for a person, if any."""
+    return snapshot.next[0] if snapshot.interrupts else None
 
 
 def show_flowchart(snapshot) -> None:
     names = list(NODES)
-    if snapshot.next == (FALLBACK_NODE,):  # Only drawn when the ticket is there.
-        names.insert(names.index("notify_shopper"), FALLBACK_NODE)
-    current = names.index(snapshot.next[0]) if snapshot.next else len(names)
+    current = snapshot.next[0] if snapshot.next else None
+    if current in SIDE_NODES:  # Side steps are only drawn when the ticket is there.
+        names.insert(names.index(SIDE_NODES[current]) + 1, current)
+    position = names.index(current) if current else len(names)
     for i, name in enumerate(names):
-        if i < current:
+        if i < position:
             line = f"[x] {name}"
-        elif i > current:
+        elif i > position:
             line = f"[ ] {name}"
-        elif waiting_for_approval(snapshot):
-            line = f"[?] {name}  <- waiting for approval"
-        elif flagged(snapshot):
-            line = f"[?] {name}  <- payment unclear, waiting for a person"
+        elif paused_at(snapshot):
+            line = f"[?] {name}  <- {PAUSES[name][0]}"
         elif snapshot.tasks[0].error:
             line = f"[!] {name}  <- failed"
         else:
@@ -40,21 +45,45 @@ def show_flowchart(snapshot) -> None:
 
 
 def show(snapshot) -> None:
-    if waiting_for_approval(snapshot):
-        print("Waiting for approval:")
+    step = paused_at(snapshot)
+    if step:
+        ticket_id = snapshot.values["ticket_id"]
+        print(f"Waiting for a person: {PAUSES[step][0]}")
         print(json.dumps(snapshot.interrupts[0].value, indent=2))
-    elif flagged(snapshot):
-        print("Needs a person:")
-        print(json.dumps(snapshot.interrupts[0].value, indent=2))
-        print("Look up payment_key with the payment provider, then use resolve")
-        print("with --paid or --not-paid.")
+        if step == "review_category":
+            print(f"Categories: {', '.join(CATEGORIES)}")
+        elif step == "flag_for_human":
+            print("Look up payment_key with the payment provider first.")
+        print(f"Next: {PAUSES[step][1].format(id=ticket_id)}")
     elif snapshot.next:
         print(f"Stopped before {snapshot.next[0]}. Use retry to continue.")
     else:
         print(f"Finished. Refund: {snapshot.values.get('refund_id') or 'none'}")
 
 
+def show_waiting(graph) -> None:
+    """List every unfinished ticket, longest wait first."""
+    snapshots = [(id, graph.get_state(thread_config(id))) for id in ticket_ids(graph)]
+    unfinished = [(id, s) for id, s in snapshots if s.next]
+    if not unfinished:
+        print("No tickets are waiting.")
+    for ticket_id, snapshot in sorted(unfinished, key=lambda item: item[1].created_at):
+        step = paused_at(snapshot)
+        if step:
+            problem, action = PAUSES[step]
+        else:
+            problem, action = f"stopped before {snapshot.next[0]}", "retry {id}"
+        since = snapshot.created_at[:16].replace("T", " ")
+        print(f"{ticket_id}: {problem} (since {since} UTC)")
+        print(f"    {action.format(id=ticket_id)}")
+
+
 def run(args) -> None:
+    if args.command == "waiting":
+        with open_graph() as graph:
+            show_waiting(graph)
+        return
+
     config = thread_config(args.ticket_id)
     with open_graph(getattr(args, "fail_at", None)) as graph:
         snapshot = graph.get_state(config)
@@ -81,11 +110,15 @@ def run(args) -> None:
                 sys.exit(f"Ticket {args.ticket_id} has no failed step to retry")
             graph_input = None
         elif args.command == "resolve":
-            if not flagged(snapshot):
+            if paused_at(snapshot) != "flag_for_human":
                 sys.exit(f"Ticket {args.ticket_id} is not flagged for a person")
             graph_input = Command(resume=args.outcome)
+        elif args.command == "classify":
+            if paused_at(snapshot) != "review_category":
+                sys.exit(f"Ticket {args.ticket_id} is not waiting for a category check")
+            graph_input = Command(resume=args.category)
         else:
-            if not waiting_for_approval(snapshot):
+            if paused_at(snapshot) != "approval_gate":
                 sys.exit(f"Ticket {args.ticket_id} is not waiting for approval")
             graph_input = Command(resume=args.command == "approve")
 
@@ -93,7 +126,7 @@ def run(args) -> None:
             graph_input, config, stream_mode="updates", durability="sync"
         ):
             for name in update:
-                if name in NODES or name == FALLBACK_NODE:
+                if name in NODES or name in SIDE_NODES:
                     print(f"[x] {name}", flush=True)
         show(graph.get_state(config))
 
@@ -103,18 +136,24 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     for name, help_text in [
         ("start", "process a new ticket"),
+        ("classify", "confirm or correct the category of a ticket"),
         ("approve", "approve a waiting refund"),
         ("reject", "reject a waiting refund"),
         ("resolve", "settle a refund flagged because its payment is unclear"),
         ("retry", "continue a ticket after a failed step"),
         ("status", "show where a ticket is"),
+        ("waiting", "list every unfinished ticket"),
     ]:
         command = commands.add_parser(name, help=help_text)
+        if name == "waiting":
+            continue
         command.add_argument("ticket_id")
         if name != "status":
             command.add_argument(
                 "--fail-at", choices=FAIL_POINTS, help="testing: raise an error at this point"
             )
+        if name == "classify":
+            command.add_argument("category", choices=CATEGORIES)
         if name == "resolve":
             outcome = command.add_mutually_exclusive_group(required=True)
             outcome.add_argument(

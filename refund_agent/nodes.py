@@ -1,4 +1,4 @@
-"""The six main graph nodes in the order they run, and the flag_for_human fallback."""
+"""The six main graph nodes in the order they run, and the two side steps for people."""
 
 from langgraph.types import interrupt
 
@@ -10,6 +10,21 @@ REFUND_WINDOW_DAYS = 30
 
 def classify_ticket(state: RefundState) -> dict:
     return {"category": llm.classify(state["message"])}
+
+
+def review_category(state: RefundState) -> dict:
+    """Pause so a person can check a ticket the model thinks isn't a refund request."""
+    answer = None
+    while answer not in llm.CATEGORIES:
+        answer = interrupt(
+            {
+                "question": "The model thinks this is not a refund request. Is that right?",
+                "ticket_id": state["ticket_id"],
+                "order_id": state["order_id"],
+                "message": state["message"],
+            }
+        )
+    return {"category": answer}
 
 
 def check_order(state: RefundState) -> dict:
