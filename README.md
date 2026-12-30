@@ -9,7 +9,7 @@ classify_ticket → check_order → decide_refund → approval_gate → issue_re
 
 | Node | What it does |
 | --- | --- |
-| `classify_ticket` | Asks the OpenRouter model for the ticket category. The only model call. |
+| `classify_ticket` | Asks the model (OpenRouter or Ollama) for the ticket category. The only model call. |
 | `check_order` | Looks up the order and checks that the email matches. |
 | `decide_refund` | Applies the refund policy in code. |
 | `approval_gate` | Pauses for approval if a refund is due. Denials pass through. |
@@ -27,6 +27,22 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 ```
+
+Then choose a model provider.
+
+### Ollama (free, runs on your computer)
+
+With [Ollama](https://ollama.com) running:
+
+```sh
+ollama pull gemma3:4b
+export OLLAMA_MODEL=gemma3:4b
+```
+
+No key is needed. When `OLLAMA_MODEL` is set, OpenRouter is not used. Small local
+models misclassify more often than large ones, so check the category when approving.
+
+### OpenRouter
 
 Set these in your shell:
 
