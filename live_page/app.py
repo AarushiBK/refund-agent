@@ -104,8 +104,8 @@ def create_app() -> Flask:
         ticket_id = known(ticket_id)
         if action == "resume":
             return done(runner.resume(ticket_id))
-        if action == "approve-then-crash":
-            return done(runner.approve_then_crash(ticket_id, request.form.get("checkpoint", "")))
+        if action == "approve-and-crash":
+            return done(runner.approve_and_crash(ticket_id, request.form.get("checkpoint", "")))
         answers = {
             "approve": ("approval_gate", True),
             "reject": ("approval_gate", False),

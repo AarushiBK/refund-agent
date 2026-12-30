@@ -8,6 +8,7 @@ import sqlite3
 import threading
 import time
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 
 from langgraph.types import Command
@@ -68,12 +69,24 @@ class Runner:
 
         self._crash_on = None
 
-        def create_refund(ticket_id: str, *args):
-            """The first thing issue_refund does, so the approval is already saved."""
+        def create_refund(ticket_id: str, order_id: str, amount_cents: int) -> str:
+            """v1.0.0's create_refund, plus trace lines and the simulated crash."""
+            already_paid = services.refund_status(order_id) == "paid"
+            refund_id = _create_refund(ticket_id, order_id, amount_cents)
+            if already_paid:
+                record(ticket_id, "skipped", f"{refund_id} is already in the ledger, so nothing was paid")
             if ticket_id == self._crash_on:
+                # The ledger is written, but LangGraph only saves the checkpoint
+                # once issue_refund returns, which it never does.
+                record(
+                    ticket_id,
+                    "crash",
+                    f"{refund_id} was written to the ledger, but the checkpoint after "
+                    "issue_refund was not saved",
+                )
                 time.sleep(CRASH_DELAY)
                 os.kill(os.getpid(), signal.SIGKILL)
-            return _create_refund(ticket_id, *args)
+            return refund_id
 
         services.create_refund = create_refund
         # v1.0.0's stand-in for payments stays as it is: no real money moves.
@@ -129,8 +142,8 @@ class Runner:
             self._invoke(graph, ticket_id, Command(resume=value))
             return True
 
-    def approve_then_crash(self, ticket_id: str, checkpoint_id: str) -> bool:
-        """Testing: approve, then kill this process just before the payment starts."""
+    def approve_and_crash(self, ticket_id: str, checkpoint_id: str) -> bool:
+        """Testing: approve, let the payment reach the ledger, then kill this process."""
         if self.starting or any(lock.locked() for lock in self._locks.values()):
             return False  # Don't take other tickets down too.
 
@@ -153,6 +166,12 @@ class Runner:
             snapshot = graph.get_state(thread_config(ticket_id))
             if not snapshot.next or snapshot.interrupts:
                 return False
+            checkpoint_id = snapshot.config["configurable"]["checkpoint_id"]
+            record(
+                ticket_id,
+                "resume",
+                f"reloaded checkpoint …{checkpoint_id[-12:]}, continuing at {snapshot.next[0]}",
+            )
             self._invoke(graph, ticket_id, None)
             return True
 
@@ -191,7 +210,8 @@ class Runner:
             "saved_step": step,
             "checkpoint_id": latest.config["configurable"]["checkpoint_id"],
             "values": latest.values,
-            "trace": trace(history),
+            "trace": trace(history, events(ticket.ticket_id)),
+            "in_ledger": services.refund_status(ticket.order_id) == "paid",
         }
 
 
@@ -204,8 +224,32 @@ def describe(name: str, value):
     return value
 
 
-def trace(history) -> list[dict]:
-    """One row per saved checkpoint, oldest first, with only what that step changed."""
+def _events_db() -> sqlite3.Connection:
+    conn = sqlite3.connect(services.data_dir() / "page_events.sqlite")
+    conn.execute("CREATE TABLE IF NOT EXISTS events (ticket_id TEXT, time TEXT, kind TEXT, detail TEXT)")
+    return conn
+
+
+def record(ticket_id: str, kind: str, detail: str) -> None:
+    """Save something the checkpoints can't show, such as a crash."""
+    now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    with closing(_events_db()) as conn, conn:
+        conn.execute("INSERT INTO events VALUES (?, ?, ?, ?)", (ticket_id, now, kind, detail))
+
+
+def events(ticket_id: str) -> list[dict]:
+    with closing(_events_db()) as conn:
+        rows = conn.execute(
+            "SELECT time, kind, detail FROM events WHERE ticket_id = ? ORDER BY rowid", (ticket_id,)
+        ).fetchall()
+    return [
+        {"event": kind, "detail": detail, "at": time, "time": time[:19].replace("T", " ")}
+        for time, kind, detail in rows
+    ]
+
+
+def trace(history, event_rows: list[dict]) -> list[dict]:
+    """Saved checkpoints with only what each step changed, and events, oldest first."""
     rows, before, finished = [], {}, None
     for snapshot in reversed(history):
         values = snapshot.values
@@ -222,11 +266,12 @@ def trace(history) -> list[dict]:
                     },
                     "error": next((str(task.error) for task in snapshot.tasks if task.error), None),
                     "checkpoint_id": snapshot.config["configurable"]["checkpoint_id"],
+                    "at": snapshot.created_at,
                     "time": snapshot.created_at[:19].replace("T", " "),
                 }
             )
         before, finished = values, step
-    return rows
+    return sorted(rows + event_rows, key=lambda row: datetime.fromisoformat(row["at"]))
 
 
 def ledger() -> list[dict]:

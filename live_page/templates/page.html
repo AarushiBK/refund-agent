@@ -29,7 +29,7 @@ button:focus-visible, summary:focus-visible, select:focus-visible { outline:3px 
 details { padding:0; margin-bottom:8px } summary { cursor:pointer; padding:12px 16px } summary b { margin-right:10px }
 .scroll { overflow-x:auto; padding:0 16px 14px } table { border-collapse:collapse; width:100%; font-size:.9rem }
 th, td { text-align:left; vertical-align:top; padding:7px 12px 7px 0; border-top:1px solid var(--line) } th { color:var(--soft); font-weight:600; white-space:nowrap }
-code { font-size:.88em; overflow-wrap:anywhere } td code { white-space:nowrap } .bad { color:var(--bad) }
+code { font-size:.88em; overflow-wrap:anywhere } td code { white-space:nowrap } .bad, tr.crash b { color:var(--bad) } tr.resume b, tr.skipped b { color:var(--go) } tr.crash td, tr.resume td, tr.skipped td { background:color-mix(in srgb, var(--line) 35%, transparent) }
 </style>
 </head>
 <body><main>
@@ -57,13 +57,13 @@ code { font-size:.88em; overflow-wrap:anywhere } td code { white-space:nowrap } 
 <h2>Waiting for your approval ({{ approvals|length }})</h2>
 {% if approvals %}<div class="cards">{% for view in approvals %}
 <section class="card"><h3>{{ view.ticket.ticket_id }}</h3><div class="amount">{{ view['values'].amount_cents|money }}</div>
-{{ facts(view) }}<div class="actions">{{ button(view, "approve", "Approve " ~ view['values'].amount_cents|money, "go") }}{{ button(view, "reject", "Reject") }}{{ button(view, "approve-then-crash", "Approve, then crash (test)", "test") }}</div></section>
+{{ facts(view) }}<div class="actions">{{ button(view, "approve", "Approve " ~ view['values'].amount_cents|money, "go") }}{{ button(view, "reject", "Reject") }}{{ button(view, "approve-and-crash", "Approve + simulate crash", "test") }}</div></section>
 {% endfor %}</div>{% else %}<p class="soft">Nothing is waiting for approval.</p>{% endif %}
 
 {% if others %}<h2>Needs attention ({{ others|length }})</h2><div class="cards">{% for view in others %}
 <section class="card"><h3>{{ view.ticket.ticket_id }}: {{ view.status }}</h3>
 {% if view.status == "payment unclear" %}<div class="amount">{{ view['values'].amount_cents|money }}</div><p>A payment was started, but its result is unknown. Look up <code>refund-{{ view.ticket.ticket_id }}</code> with the payment provider before you choose.</p>
-{% elif view.status == "stopped" %}<p>It stopped at <code>{{ view.saved_step }}</code>{% if view.trace[-1].error %}: <span class="bad">{{ view.trace[-1].error }}</span>{% endif %}. Resuming continues from there.</p>
+{% elif view.status == "stopped" %}<p>It stopped at <code>{{ view.saved_step }}</code>{% set errors = view.trace|selectattr("error")|map(attribute="error")|list %}{% if errors %}: <span class="bad">{{ errors[-1] }}</span>{% endif %}. {% if view.in_ledger %}<b>refund-{{ view.ticket.ticket_id }}</b> is already in the ledger, so resuming won't pay again.{% else %}Resuming continues from there.{% endif %}</p>
 {% else %}<p>The model thinks this isn't a refund request.</p>{% endif %}
 {{ facts(view) }}<div class="actions">
 {% if view.status == "payment unclear" %}{{ button(view, "paid", "It was paid") }}{{ button(view, "not-paid", "It wasn't, pay now") }}
@@ -79,7 +79,7 @@ code { font-size:.88em; overflow-wrap:anywhere } td code { white-space:nowrap } 
 {% if view.status == "declined" %}<p>Declined for asking for more than the order total. It never went to the agent, so it has no checkpoints and can't be paid.</p>
 {% elif not view.trace %}<p class="soft">No checkpoints yet.</p>
 {% else %}<table><thead><tr><th>Step finished</th><th>Next step saved</th><th>What was saved</th><th>Checkpoint</th><th>Time (UTC)</th></tr></thead><tbody>
-{% for row in view.trace %}<tr><td><code>{{ row.finished }}</code></td><td><code>{{ row.next }}</code></td><td>{% for name, value in row.saved.items() %}<div>{{ name|replace("_cents", "")|replace("_", " ") }}: {{ value|money if name == "amount_cents" else value }}</div>{% else %}<span class="soft">nothing new</span>{% endfor %}{% if row.error %}<div class="bad">{{ row.next }} failed: {{ row.error }}</div>{% endif %}</td><td><code title="{{ row.checkpoint_id }}">…{{ row.checkpoint_id[-12:] }}</code></td><td>{{ row.time }}</td></tr>{% endfor %}
+{% for row in view.trace %}{% if row.event %}<tr class="{{ row.event }}"><td><b>{{ {"crash": "Crash (simulated)", "resume": "Resume", "skipped": "Payment skipped"}[row.event] }}</b></td><td colspan="3">{{ row.detail }}</td><td>{{ row.time }}</td></tr>{% else %}<tr><td><code>{{ row.finished }}</code></td><td><code>{{ row.next }}</code></td><td>{% for name, value in row.saved.items() %}<div>{{ name|replace("_cents", "")|replace("_", " ") }}: {{ value|money if name == "amount_cents" else value }}</div>{% else %}<span class="soft">nothing new</span>{% endfor %}{% if row.error %}<div class="bad">{{ row.next }} failed: {{ row.error }}</div>{% endif %}</td><td><code title="{{ row.checkpoint_id }}">…{{ row.checkpoint_id[-12:] }}</code></td><td>{{ row.time }}</td></tr>{% endif %}{% endfor %}
 </tbody></table>{% endif %}</div></details>{% endfor %}
 
 <h2>Payment ledger ({{ ledger|length }})</h2>

@@ -185,7 +185,7 @@ class LivePageTest(unittest.TestCase):
         self.assertEqual(self.payments, [])
         self.assertEqual(self.ledger(), [("T1", 5000, "refund-T1")])
 
-    def test_server_killed_after_approval_pays_once(self):
+    def test_crash_after_payment_resumes_without_paying_again(self):
         self.start()
         form = self.form("T1")
         code = f"""
@@ -195,7 +195,7 @@ from live_page.app import create_app
 tickets.LIVE_CHECK_FINGERPRINT = {tickets.LIVE_CHECK_FINGERPRINT!r}
 agent.CRASH_DELAY = 0
 create_app().test_client().post(
-    "/tickets/T1/approve-then-crash", data={form!r}, auth=("me", {PASSWORD!r})
+    "/tickets/T1/approve-and-crash", data={form!r}, auth=("me", {PASSWORD!r})
 )
 time.sleep(30)
 """
@@ -208,11 +208,19 @@ time.sleep(30)
         html = self.html(restarted)
         self.assertIn("It stopped at <code>issue_refund</code>", html)
         self.assertNotIn("/tickets/T1/approve", html)  # Not asked again.
-        self.assertEqual(self.payments, [])
+        self.assertIn("Crash (simulated)", html)
+        self.assertNotIn("<b>Resume</b>", html)
+        paid = [("T1", 5000, "refund-T1")]
+        self.assertEqual(self.ledger(), paid)  # Paid by the killed process.
         for _ in range(2):
             restarted.post("/tickets/T1/resume", data=self.form(client=restarted))
-        self.assertEqual(len(self.payments), 1)
-        self.assertEqual(self.ledger(), [("T1", 5000, "refund-T1")])
+        self.assertEqual(self.payments, [])  # This process never sent a payment.
+        self.assertEqual(self.ledger(), paid)
+        html = self.html(restarted)
+        lines = ["Crash (simulated)", "<b>Resume</b>", "Payment skipped", "We have refunded $50.00"]
+        positions = [html.index(line) for line in lines]
+        self.assertEqual(positions, sorted(positions))
+        self.assertEqual([html.count(line) for line in lines], [1, 1, 1, 1])
 
 
 if __name__ == "__main__":
