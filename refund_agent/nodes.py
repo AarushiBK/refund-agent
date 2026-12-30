@@ -1,4 +1,4 @@
-"""The six graph nodes, in the order they run."""
+"""The six main graph nodes in the order they run, and the flag_for_human fallback."""
 
 from langgraph.types import interrupt
 
@@ -67,14 +67,42 @@ def approval_gate(state: RefundState) -> dict:
 
 def issue_refund(state: RefundState) -> dict:
     if not state["approved"]:
-        return {"refund_id": None}
+        return {"refund_id": None, "needs_human": False}
     try:
         refund_id = services.create_refund(
             state["ticket_id"], state["order_id"], state["amount_cents"]
         )
+    except services.PaymentUnclear:
+        return {"refund_id": None, "needs_human": True}
     except services.AlreadyRefunded:
-        return {"refund_id": None, "reason": "a refund for this order was already started under another ticket"}
-    return {"refund_id": refund_id}
+        return {
+            "refund_id": None,
+            "needs_human": False,
+            "reason": "a refund for this order was already started under another ticket",
+        }
+    return {"refund_id": refund_id, "needs_human": False}
+
+
+def flag_for_human(state: RefundState) -> dict:
+    """Pause until a person has checked whether an unclear payment went out."""
+    ticket_id, order_id = state["ticket_id"], state["order_id"]
+    key = services.payment_key(ticket_id)
+    answer = None
+    while answer not in ("paid", "not_paid"):
+        answer = interrupt(
+            {
+                "problem": "A payment was started but its result was never saved.",
+                "ticket_id": ticket_id,
+                "order_id": order_id,
+                "amount_cents": state["amount_cents"],
+                "payment_key": key,
+            }
+        )
+    if answer == "paid":
+        services.mark_paid(ticket_id, order_id, key)
+        return {"refund_id": key, "needs_human": False}
+    services.release_claim(ticket_id, order_id)
+    return {"refund_id": None, "needs_human": False}
 
 
 def notify_shopper(state: RefundState) -> dict:

@@ -22,5 +22,6 @@ class RefundState(TypedDict, total=False):
     approved: bool
     # issue_refund
     refund_id: str | None
+    needs_human: bool  # a payment was started but its result is unknown
     # notify_shopper
     notification: str

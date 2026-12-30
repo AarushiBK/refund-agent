@@ -8,6 +8,9 @@ flowchart TD
     START([start]) --> classify_ticket --> check_order --> decide_refund
     decide_refund --> approval_gate["approval_gate (pauses for a person)"]
     approval_gate --> issue_refund --> notify_shopper --> END([end])
+    issue_refund -. payment unclear .-> flag_for_human["flag_for_human (pauses for a person)"]
+    flag_for_human -. was paid .-> notify_shopper
+    flag_for_human -. was not paid .-> issue_refund
 ```
 
 | Node | What it does |
@@ -17,6 +20,7 @@ flowchart TD
 | `decide_refund` | Applies the refund policy in code. |
 | `approval_gate` | Pauses for approval if a refund is due. Denials pass through. |
 | `issue_refund` | Issues an approved refund, at most once per order. Otherwise does nothing. |
+| `flag_for_human` | Fallback: pauses when a payment was started but its result is unknown. |
 | `notify_shopper` | Tells the shopper the outcome. |
 
 The order, payment and messaging systems are stand-ins in `refund_agent/services.py`:
@@ -82,8 +86,8 @@ ticket's current position.
 
 ### Make a step fail on purpose
 
-`--fail-at` works with `start`, `approve`, `reject` and `retry`, and accepts any of the
-four middle steps. It affects only that one command.
+`--fail-at` accepts any of the four middle steps, or `during_payment`. It affects only
+the command you add it to.
 
 ```sh
 python -m refund_agent start T2 --order-id A100 --email sam@example.com \
@@ -98,8 +102,18 @@ Before paying, `issue_refund` checks `data/refunds.sqlite`, which has one row pe
 
 - **Already paid by this ticket:** returns the saved refund ID without paying again.
 - **Claimed by another ticket:** refuses.
-- **Started, but no result saved:** sends the payment again with the same idempotency
-  key. A real `send_payment` must pass that key to the provider so it isn't paid twice.
+- **Started, but no result saved:** does not pay. The ticket goes to `flag_for_human`.
+
+For a flagged ticket, look up its `payment_key` with the payment provider, then run one of:
+
+```sh
+python -m refund_agent resolve T3 --paid        # it went out: record it, don't pay
+python -m refund_agent resolve T3 --not-paid    # it didn't: pay it now
+```
+
+A real `send_payment` must pass the key to the provider, both so you can look it up and
+so the provider can reject a repeat. To try this, use `approve T3 --fail-at during_payment`
+and then `retry T3`.
 
 ## Checkpoints
 

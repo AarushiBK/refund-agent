@@ -49,7 +49,12 @@ class RefundGraphTest(unittest.TestCase):
         with open_graph() as graph:
             edges = {(e.source, e.target) for e in graph.get_graph().edges}
         path = ["__start__", *NODES, "__end__"]
-        self.assertEqual(edges, set(zip(path, path[1:])))
+        fallback = {
+            ("issue_refund", "flag_for_human"),
+            ("flag_for_human", "issue_refund"),
+            ("flag_for_human", "notify_shopper"),
+        }
+        self.assertEqual(edges, set(zip(path, path[1:])) | fallback)
 
     def test_approval_survives_reopening_the_database(self):
         self.assertEqual(self.start().next, ("approval_gate",))
@@ -131,17 +136,43 @@ class RefundGraphTest(unittest.TestCase):
         self.assertEqual(first, second)
         pay.assert_called_once()
 
-    def test_crash_during_payment_reuses_the_key_and_blocks_other_tickets(self):
-        with patch("refund_agent.services.send_payment", side_effect=ConnectionError) as pay:
-            with self.assertRaises(ConnectionError):
-                nodes.issue_refund(self.approved_state())
-            self.assertIsNone(nodes.issue_refund(self.approved_state("T2"))["refund_id"])
-            pay.assert_called_once()
-            pay.side_effect = None
-            pay.return_value = "r1"
-            self.assertEqual(nodes.issue_refund(self.approved_state())["refund_id"], "r1")
-        keys = [call.args[0] for call in pay.call_args_list]
-        self.assertEqual(keys, ["refund-T1", "refund-T1"])
+    def flag_ticket(self):
+        """Crash T1 mid-payment, then retry it."""
+        self.start()
+        with self.assertRaises(DeliberateFailure):
+            self.invoke("T1", Command(resume=True), "during_payment")
+        with patch("refund_agent.services.send_payment") as pay:
+            flagged = self.invoke("T1", None)
+        pay.assert_not_called()
+        self.send.assert_not_called()
+        self.assertEqual(flagged.next, ("flag_for_human",))
+        self.assertTrue(flagged.interrupts)
+
+    def test_unclear_payment_confirmed_paid(self):
+        self.flag_ticket()
+        with patch("refund_agent.services.send_payment") as pay:
+            done = self.invoke("T1", Command(resume="paid"))
+        pay.assert_not_called()
+        self.assertEqual(done.next, ())
+        self.assertEqual(done.values["refund_id"], "refund-T1")
+        self.assertTrue(services.get_order("A100")["refunded"])
+
+    def test_unclear_payment_confirmed_not_paid(self):
+        self.flag_ticket()
+        with patch("refund_agent.services.send_payment", return_value="r1") as pay:
+            done = self.invoke("T1", Command(resume="not_paid"))
+        pay.assert_called_once()
+        self.assertEqual(done.next, ())
+        self.assertEqual(done.values["refund_id"], "r1")
+
+    def test_unclear_payment_ignores_other_answers(self):
+        self.flag_ticket()
+        self.assertEqual(self.invoke("T1", Command(resume=True)).next, ("flag_for_human",))
+
+    def test_unclear_payment_blocks_other_tickets(self):
+        self.flag_ticket()
+        self.start("T2")
+        self.assertIsNone(self.invoke("T2", Command(resume=True)).values["refund_id"])
 
     def test_refunds_from_an_older_database_stay_paid(self):
         conn = sqlite3.connect(services.data_dir() / "refunds.sqlite")

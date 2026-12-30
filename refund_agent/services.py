@@ -16,6 +16,10 @@ class AlreadyRefunded(Exception):
     """A different ticket has refunded this order, or started to."""
 
 
+class PaymentUnclear(Exception):
+    """This ticket started a payment earlier, but its result was never saved."""
+
+
 def data_dir() -> Path:
     path = Path(os.environ.get("REFUND_DATA_DIR", "data"))
     path.mkdir(parents=True, exist_ok=True)
@@ -58,28 +62,56 @@ def send_payment(idempotency_key: str, order_id: str, amount_cents: int) -> str:
     return idempotency_key
 
 
-def create_refund(ticket_id: str, order_id: str, amount_cents: int) -> str:
-    """Refund an order at most once. Safe to retry for the same ticket."""
+def payment_key(ticket_id: str) -> str:
+    return f"refund-{ticket_id}"
+
+
+def claim_refund(ticket_id: str, order_id: str, amount_cents: int) -> str | None:
+    """Reserve the order for this ticket before paying.
+
+    Returns None if it is now safe to pay, or the refund ID if already paid.
+    """
     with closing(_ledger()) as conn:
-        # Claim the order before paying, so a second ticket can't also pay for it.
         with conn:
-            conn.execute(
+            claimed_now = conn.execute(
                 "INSERT OR IGNORE INTO refunds VALUES (?, ?, ?, NULL)",
                 (order_id, ticket_id, amount_cents),
-            )
+            ).rowcount
+        if claimed_now:
+            return None
         owner, refund_id = conn.execute(
             "SELECT ticket_id, refund_id FROM refunds WHERE order_id = ?", (order_id,)
         ).fetchone()
-        if owner != ticket_id:
-            raise AlreadyRefunded(order_id)
-        if refund_id is not None:
-            return refund_id  # Already paid: don't pay again.
+    if owner != ticket_id:
+        raise AlreadyRefunded(order_id)
+    if refund_id is None:
+        raise PaymentUnclear(order_id)
+    return refund_id
 
-        refund_id = send_payment(f"refund-{ticket_id}", order_id, amount_cents)
-        with conn:
-            conn.execute(
-                "UPDATE refunds SET refund_id = ? WHERE order_id = ?", (refund_id, order_id)
-            )
+
+def mark_paid(ticket_id: str, order_id: str, refund_id: str) -> None:
+    with closing(_ledger()) as conn, conn:
+        conn.execute(
+            "UPDATE refunds SET refund_id = ? WHERE order_id = ? AND ticket_id = ?",
+            (refund_id, order_id, ticket_id),
+        )
+
+
+def release_claim(ticket_id: str, order_id: str) -> None:
+    """Undo an unpaid claim, once a person has confirmed that no money was sent."""
+    with closing(_ledger()) as conn, conn:
+        conn.execute(
+            "DELETE FROM refunds WHERE order_id = ? AND ticket_id = ? AND refund_id IS NULL",
+            (order_id, ticket_id),
+        )
+
+
+def create_refund(ticket_id: str, order_id: str, amount_cents: int) -> str:
+    """Refund an order at most once. Raises PaymentUnclear if an earlier try has no result."""
+    refund_id = claim_refund(ticket_id, order_id, amount_cents)
+    if refund_id is None:
+        refund_id = send_payment(payment_key(ticket_id), order_id, amount_cents)
+        mark_paid(ticket_id, order_id, refund_id)
     return refund_id
 
 
