@@ -9,6 +9,8 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from . import policies
+
 ORDERS_FILE = Path(__file__).with_name("sample_orders.json")
 
 
@@ -17,7 +19,7 @@ class AlreadyRefunded(Exception):
 
 
 class PaymentUnclear(Exception):
-    """This ticket started a payment earlier, but its result was never saved."""
+    """A payment for this ticket was started, but we don't know if it went out."""
 
 
 def data_dir() -> Path:
@@ -97,6 +99,16 @@ def mark_paid(ticket_id: str, order_id: str, refund_id: str) -> None:
         )
 
 
+def refund_status(order_id: str) -> str | None:
+    with closing(_ledger()) as conn:
+        row = conn.execute(
+            "SELECT refund_id FROM refunds WHERE order_id = ?", (order_id,)
+        ).fetchone()
+    if row is None:
+        return None
+    return "paid" if row[0] else "started, not confirmed"
+
+
 def release_claim(ticket_id: str, order_id: str) -> None:
     """Undo an unpaid claim, once a person has confirmed that no money was sent."""
     with closing(_ledger()) as conn, conn:
@@ -107,10 +119,17 @@ def release_claim(ticket_id: str, order_id: str) -> None:
 
 
 def create_refund(ticket_id: str, order_id: str, amount_cents: int) -> str:
-    """Refund an order at most once. Raises PaymentUnclear if an earlier try has no result."""
+    """Refund an order at most once. Raises PaymentUnclear if we can't tell whether it was paid."""
     refund_id = claim_refund(ticket_id, order_id, amount_cents)
     if refund_id is None:
-        refund_id = send_payment(payment_key(ticket_id), order_id, amount_cents)
+        try:
+            refund_id = policies.call_with_limit(
+                policies.PAYMENT_TIME_LIMIT,
+                send_payment, payment_key(ticket_id), order_id, amount_cents,
+            )
+        except Exception as error:
+            # Even an error can arrive after the money left, so never try again here.
+            raise PaymentUnclear(order_id) from error
         mark_paid(ticket_id, order_id, refund_id)
     return refund_id
 

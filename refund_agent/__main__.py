@@ -1,13 +1,15 @@
-"""Command line: python -m refund_agent {start,classify,approve,reject,resolve,retry,status,waiting}"""
+"""Command line: python -m refund_agent {start,classify,approve,reject,resolve,retry,status,waiting,replay}"""
 
 import argparse
 import json
 import sys
+from pathlib import Path
 
 from langgraph.types import Command
 
 from .graph import FAIL_POINTS, NODES, SIDE_NODES, open_graph, thread_config, ticket_ids
 from .llm import CATEGORIES
+from .replay import show_replay
 
 
 # What a ticket paused at each step needs, and the commands that continue it.
@@ -84,6 +86,10 @@ def run(args) -> None:
             show_waiting(graph)
         return
 
+    if args.command == "replay":
+        show_replay(args.file)
+        return
+
     config = thread_config(args.ticket_id)
     with open_graph(getattr(args, "fail_at", None)) as graph:
         snapshot = graph.get_state(config)
@@ -143,9 +149,13 @@ def main() -> None:
         ("retry", "continue a ticket after a failed step"),
         ("status", "show where a ticket is"),
         ("waiting", "list every unfinished ticket"),
+        ("replay", "run recorded tickets from a CSV with all services faked"),
     ]:
         command = commands.add_parser(name, help=help_text)
         if name == "waiting":
+            continue
+        if name == "replay":
+            command.add_argument("file", type=Path)
             continue
         command.add_argument("ticket_id")
         if name != "status":

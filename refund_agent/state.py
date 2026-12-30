@@ -9,6 +9,7 @@ class RefundState(TypedDict, total=False):
     order_id: str
     shopper_email: str
     message: str
+    requested_cents: int  # optional: less than the full order, or more
 
     # classify_ticket
     category: str

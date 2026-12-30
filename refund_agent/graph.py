@@ -7,6 +7,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 
 from . import nodes, services
+from .policies import PAYMENT_RETRY
 from .state import RefundState
 
 NODES = {
@@ -71,7 +72,8 @@ def build_graph(checkpointer, fail_at: str | None = None):
 
     builder = StateGraph(RefundState)
     for name, node in steps.items():
-        builder.add_node(name, node)
+        policy = PAYMENT_RETRY if name == "issue_refund" else None
+        builder.add_node(name, node, retry_policy=policy)
     builder.add_edge(START, "classify_ticket")
     builder.add_conditional_edges(
         "classify_ticket", after_classify_ticket, ["review_category", "check_order"]

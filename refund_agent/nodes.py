@@ -54,10 +54,11 @@ def decide_refund(state: RefundState) -> dict:
     if days is not None and days > REFUND_WINDOW_DAYS:
         return deny(f"the order was delivered more than {REFUND_WINDOW_DAYS} days ago")
 
+    total = order["total_cents"]
     return {
         "decision": "refund",
         "reason": "the order is eligible under the refund policy",
-        "amount_cents": order["total_cents"],
+        "amount_cents": min(state.get("requested_cents", total), total),
     }
 
 
@@ -72,6 +73,7 @@ def approval_gate(state: RefundState) -> dict:
             "order": state["order"],
             "category": state["category"],
             "message": state["message"],
+            "requested_cents": state.get("requested_cents"),
             "amount_cents": state["amount_cents"],
         }
     )

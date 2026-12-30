@@ -120,7 +120,8 @@ Before paying, `issue_refund` checks `data/refunds.sqlite`, which has one row pe
 
 - **Already paid by this ticket:** returns the saved refund ID without paying again.
 - **Claimed by another ticket:** refuses.
-- **Started, but no result saved:** does not pay. The ticket goes to `flag_for_human`.
+- **Started, but the result is unknown:** does not pay again. The ticket goes to
+  `flag_for_human`. This covers crashes, errors and payments that take over 20 seconds.
 
 For a flagged ticket, look up its `payment_key` with the payment provider, then run one of:
 
@@ -133,6 +134,19 @@ A real `send_payment` must pass the key to the provider, both so you can look it
 so the provider can reject a repeat. To try this, use `approve T3 --fail-at during_payment`
 and then `retry T3`.
 
+## Replaying recorded tickets
+
+```sh
+python -m refund_agent replay tickets.csv
+```
+
+Each ticket runs from the start in its own process, and the step that originally failed
+raises the recorded error again. All services are faked. A stopped ticket is restarted up
+to twice. Reports are saved in a new folder under `data/replay/`.
+
+Categories and approvals come from the file, so this doesn't test the model's judgement.
+Delivery dates are assumed in `refund_agent/replay.py`. CSV files are ignored by git.
+
 ## Checkpoints
 
 State is saved after each step in `data/checkpoints.sqlite`, with the ticket ID as
@@ -140,6 +154,34 @@ LangGraph's `thread_id`, so a ticket can wait for approval across restarts. `sta
 refuses a ticket ID that already exists, because new input would restart the graph.
 
 The database holds shopper emails and messages in plain text. `data/` is in `.gitignore`.
+
+## v1.0.0: what ships and why
+
+The key prompt behind this release:
+
+> Next propose retry, timeout and fallback changes from the initial first run report.
+> v1.0.0 only ships the changes that keep double refunds at zero.
+
+In that first run of 40 recorded tickets, 8 stopped at `issue_refund` after the money had
+gone out but before the result was saved. A careless restart could have paid them again.
+
+| # | Change | Type | Choice | Reason |
+| --- | --- | --- | --- | --- |
+| 1 | Try a payment once | Retry | **Keep** | Repeating a payment is only safe if the provider ignores repeated keys, and no real provider is connected to confirm that. |
+| 2 | Stop waiting for a payment after 20 seconds | Timeout | **Keep** | A slow payment may still go through, so a timeout means "unknown", not "failed". |
+| 3 | Send unclear payments to `flag_for_human` | Fallback | **Keep** | A person checks whether the money went out before anything is paid again. |
+| 4 | Retry the other five steps | Retry | Reject for now | Finishes more tickets, but doesn't affect double refunds. |
+| 5 | Time limits on the model, order lookup and email | Timeout | Reject for now | Prevents long waits, not double refunds. |
+| 6 | Send other failed steps to a person (`hand_to_person`) | Fallback | Reject for now | Keeps the human loop small and focused on one question at first: did the money go out? Until then, other failures stop with an error and someone runs `retry`. |
+| 7 | One key per message | Unique key | Reject for now | Worth having later, but it stops double emails, not double refunds. |
+| 8 | Remove the API key from saved errors | Security | Reject for now | Not about refunds. Known risk: if a provider repeated the key in an error, it would be saved in the local `data/` folder, which git ignores. |
+
+Already in place and kept: the approval is saved before paying, the order is reserved
+before paying, and each ticket always uses the same payment key.
+
+Replaying the 40 tickets on v1.0.0, with a fake provider that pays on every request, paid
+none twice: 23 finished, 13 waited for a person and 4 stopped after three failed runs.
+Payments were simulated.
 
 ## Tests
 
