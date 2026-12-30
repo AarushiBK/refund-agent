@@ -73,7 +73,7 @@ def issue_refund(state: RefundState) -> dict:
             state["ticket_id"], state["order_id"], state["amount_cents"]
         )
     except services.AlreadyRefunded:
-        return {"refund_id": None, "reason": "this order has already been refunded"}
+        return {"refund_id": None, "reason": "a refund for this order was already started under another ticket"}
     return {"refund_id": refund_id}
 
 

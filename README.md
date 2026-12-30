@@ -92,6 +92,15 @@ python -m refund_agent status T2    # shows decide_refund as failed
 python -m refund_agent retry T2     # continues from decide_refund
 ```
 
+## Preventing double refunds
+
+Before paying, `issue_refund` checks `data/refunds.sqlite`, which has one row per order:
+
+- **Already paid by this ticket:** returns the saved refund ID without paying again.
+- **Claimed by another ticket:** refuses.
+- **Started, but no result saved:** sends the payment again with the same idempotency
+  key. A real `send_payment` must pass that key to the provider so it isn't paid twice.
+
 ## Checkpoints
 
 State is saved after each step in `data/checkpoints.sqlite`, with the ticket ID as

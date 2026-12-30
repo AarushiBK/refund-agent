@@ -1,10 +1,12 @@
 import os
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from langgraph.types import Command
 
+from refund_agent import nodes, services
 from refund_agent.graph import MIDDLE_NODES, DeliberateFailure, open_graph, thread_config
 
 NODES = [
@@ -117,6 +119,43 @@ class RefundGraphTest(unittest.TestCase):
                         done = self.invoke(ticket_id, Command(resume=True))
                     self.assertEqual(done.next, ())
                     refund.assert_called_once()
+
+    def approved_state(self, ticket_id="T1"):
+        return {"approved": True, "ticket_id": ticket_id, "order_id": "A100", "amount_cents": 4500}
+
+    def test_crash_after_paid_flag_does_not_pay_again(self):
+        # The flag was saved but the graph's checkpoint wasn't, so the node runs twice.
+        with patch("refund_agent.services.send_payment", return_value="r1") as pay:
+            first = nodes.issue_refund(self.approved_state())
+            second = nodes.issue_refund(self.approved_state())
+        self.assertEqual(first, second)
+        pay.assert_called_once()
+
+    def test_crash_during_payment_reuses_the_key_and_blocks_other_tickets(self):
+        with patch("refund_agent.services.send_payment", side_effect=ConnectionError) as pay:
+            with self.assertRaises(ConnectionError):
+                nodes.issue_refund(self.approved_state())
+            self.assertIsNone(nodes.issue_refund(self.approved_state("T2"))["refund_id"])
+            pay.assert_called_once()
+            pay.side_effect = None
+            pay.return_value = "r1"
+            self.assertEqual(nodes.issue_refund(self.approved_state())["refund_id"], "r1")
+        keys = [call.args[0] for call in pay.call_args_list]
+        self.assertEqual(keys, ["refund-T1", "refund-T1"])
+
+    def test_refunds_from_an_older_database_stay_paid(self):
+        conn = sqlite3.connect(services.data_dir() / "refunds.sqlite")
+        conn.execute(
+            "CREATE TABLE refunds (order_id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL, "
+            "amount_cents INTEGER NOT NULL)"
+        )
+        conn.execute("INSERT INTO refunds VALUES ('A100', 'T1', 4500)")
+        conn.commit()
+        conn.close()
+        with patch("refund_agent.services.send_payment") as pay:
+            self.assertEqual(services.create_refund("T1", "A100", 4500), "refund-T1")
+        pay.assert_not_called()
+        self.assertTrue(services.get_order("A100")["refunded"])
 
 
 if __name__ == "__main__":
