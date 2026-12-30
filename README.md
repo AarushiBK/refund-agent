@@ -192,6 +192,37 @@ refuses a ticket ID that already exists, because new input would restart the gra
 
 The database holds shopper emails and messages in plain text. `data/` is in `.gitignore`.
 
+## v1.0.0: what ships and why
+
+This branch also has changes 4 to 8, and tries a payment 3 times. For the release itself,
+use the `v1.0.0` tag.
+
+The key prompt behind this release:
+
+> Next propose retry, timeout and fallback changes from the initial first run report.
+> v1.0.0 only ships the changes that keep double refunds at zero.
+
+In that first run of 40 recorded tickets, 8 stopped at `issue_refund` after the money had
+gone out but before the result was saved. A careless restart could have paid them again.
+
+| # | Change | Type | Choice | Reason |
+| --- | --- | --- | --- | --- |
+| 1 | Try a payment once | Retry | **Keep** | Repeating a payment is only safe if the provider ignores repeated keys, and no real provider is connected to confirm that. |
+| 2 | Stop waiting for a payment after 20 seconds | Timeout | **Keep** | A slow payment may still go through, so a timeout means "unknown", not "failed". |
+| 3 | Send unclear payments to `flag_for_human` | Fallback | **Keep** | A person checks whether the money went out before anything is paid again. |
+| 4 | Retry the other five steps | Retry | Reject for now | Finishes more tickets, but doesn't affect double refunds. |
+| 5 | Time limits on the model, order lookup and email | Timeout | Reject for now | Prevents long waits, not double refunds. |
+| 6 | Send other failed steps to a person (`hand_to_person`) | Fallback | Reject for now | Keeps the human loop small and focused on one question at first: did the money go out? Until then, other failures stop with an error and someone runs `retry`. |
+| 7 | One key per message | Unique key | Reject for now | Worth having later, but it stops double emails, not double refunds. |
+| 8 | Remove the API key from saved errors | Security | Reject for now | Not about refunds. Known risk: if a provider repeated the key in an error, it would be saved in the local `data/` folder, which git ignores. |
+
+Already in place and kept: the approval is saved before paying, the order is reserved
+before paying, and each ticket always uses the same payment key.
+
+Replaying the 40 tickets on v1.0.0, with a fake provider that pays on every request, paid
+none twice: 23 finished, 13 waited for a person and 4 stopped after three failed runs.
+Payments were simulated.
+
 ## Tests
 
 The tests replace the model call, so they need no key.
