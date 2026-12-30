@@ -134,6 +134,47 @@ A real `send_payment` must pass the key to the provider, both so you can look it
 so the provider can reject a repeat. To try this, use `approve T3 --fail-at during_payment`
 and then `retry T3`.
 
+## The live page
+
+`live_page/` is a web page around the v1.0.0 agent. `refund_agent/` is identical to the
+`v1.0.0` tag, and the page refuses to start if any file in it has changed.
+
+- It loads only the 8-ticket live-check file, recognised by a fingerprint of its rows.
+- Tickets run up to `approval_gate`. Nothing is paid until someone clicks Approve.
+- A ticket asking for more than its order total is declined and never reaches the agent.
+- `issue_refund` checks the ledger first and pays under the key `refund-<ticket_id>`.
+- The trace shows every saved checkpoint for each `ticket_id`.
+- Payments and messages are simulated, and delivery dates are assumed.
+
+### Run it on your computer
+
+```sh
+pip install -r requirements.txt -r requirements-page.txt
+export APP_PASSWORD='at least 12 characters'
+gunicorn "live_page.app:create_app()" --workers 1 --threads 8 --timeout 120 --bind 127.0.0.1:8000
+```
+
+Set a model as described under Setup. Put the ticket file in this folder, or set
+`TICKETS_FILE` to its path.
+
+### Deploy it on Render
+
+Create a Blueprint from this repo's `live-page` branch, using one of these files:
+
+| File | Cost | Saved data |
+| --- | --- | --- |
+| `render.yaml` | Free | Erased by every restart, and after 15 minutes without visitors |
+| `render-disk.yaml` | Paid | Kept on a disk |
+
+**Paying exactly once across restarts needs `render-disk.yaml`.** On the free plan a
+restart erases the ledger, so a ticket could be approved and paid again.
+
+Render asks for `OPENROUTER_API_KEY` when you create the Blueprint. Then, under the
+service's Environment settings:
+
+1. Add a secret file named `live-check.csv` and paste in the ticket file's contents.
+2. Copy the generated `APP_PASSWORD`. Any user name works with it.
+
 ## Replaying recorded tickets
 
 ```sh

@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{% if busy %}<meta http-equiv="refresh" content="3">{% endif %}
+<title>Refund agent {{ version }}</title>
+<style>
+:root { color-scheme: light dark; --bg:#f6f7f5; --card:#fff; --ink:#1d2621; --soft:#5b675f; --line:#d9dfda; --go:#17663f; --warn-bg:#fff3d6; --warn:#6b4700; --bad:#a32d1e; }
+@media (prefers-color-scheme: dark) { :root { --bg:#141916; --card:#1d2420; --ink:#e7ece8; --soft:#a3afa7; --line:#36403a; --go:#2c8558; --warn-bg:#3a2f12; --warn:#f3d791; --bad:#f09383; } }
+* { box-sizing: border-box }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui, sans-serif }
+main { max-width:1040px; margin:0 auto; padding:24px 16px 64px }
+h1 { font-size:1.6rem; margin:0; line-height:1.2 } h2 { font-size:1.15rem; margin:36px 0 12px } h3 { font-size:1.05rem; margin:0 }
+header { display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center }
+.version { font-weight:700; border:2px solid var(--go); border-radius:6px; padding:1px 10px }
+p { margin:6px 0 } .soft { color:var(--soft) }
+.note { background:var(--warn-bg); color:var(--warn); padding:10px 14px; border-radius:8px; margin:12px 0 }
+.cards { display:grid; gap:14px; grid-template-columns:repeat(auto-fill, minmax(min(310px,100%),1fr)) }
+.card, details { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px }
+.card { display:flex; flex-direction:column; gap:10px }
+.amount { font-size:1.7rem; font-weight:700; line-height:1.1; font-variant-numeric:tabular-nums }
+dl { display:grid; grid-template-columns:auto 1fr; gap:2px 14px; margin:0 } dt { color:var(--soft) } dd { margin:0; overflow-wrap:anywhere }
+form { display:inline } .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:auto }
+button, select { font:inherit; padding:8px 16px; border-radius:7px; border:1px solid var(--line); background:var(--card); color:var(--ink) }
+button { cursor:pointer; font-weight:600 } button.go { background:var(--go); border-color:var(--go); color:#fff }
+button:focus-visible, summary:focus-visible, select:focus-visible { outline:3px solid #4a8fe0; outline-offset:2px }
+details { padding:0; margin-bottom:8px } summary { cursor:pointer; padding:12px 16px } summary b { margin-right:10px }
+.scroll { overflow-x:auto; padding:0 16px 14px } table { border-collapse:collapse; width:100%; font-size:.9rem }
+th, td { text-align:left; vertical-align:top; padding:7px 12px 7px 0; border-top:1px solid var(--line) } th { color:var(--soft); font-weight:600; white-space:nowrap }
+code { font-size:.88em; overflow-wrap:anywhere } td code { white-space:nowrap } .bad { color:var(--bad) }
+</style>
+</head>
+<body><main>
+{% macro hidden(view=none) %}<input type="hidden" name="token" value="{{ token }}">{% if view %}<input type="hidden" name="checkpoint" value="{{ view.checkpoint_id }}">{% endif %}{% endmacro %}
+{% macro button(view, action, label, class="") %}<form method="post" action="{{ url_for('act', ticket_id=view.ticket.ticket_id, action=action) }}">{{ hidden(view) }}<button class="{{ class }}">{{ label }}</button></form>{% endmacro %}
+{% macro facts(view) %}<dl>
+<dt>Shopper</dt><dd>{{ view.ticket.shopper_id }}</dd>
+<dt>Order</dt><dd>{{ view.ticket.order_id }}, total {{ view.ticket.total_cents|money }}</dd>
+<dt>Saved step</dt><dd><code>{{ view.saved_step }}</code></dd>
+{% if view['values'].category %}<dt>Category</dt><dd>{{ view['values'].category|replace("_", " ") }}</dd>{% endif %}
+</dl><p class="soft">“{{ view.ticket.message }}”</p>{% endmacro %}
+
+<header><h1>Refund agent</h1><span class="version">{{ version }}</span><span class="soft">Payments are simulated. No real money moves.</span></header>
+{% if temporary %}<p class="note"><b>Storage here is temporary.</b> A restart erases the checkpoints and the ledger, so tickets start over and could be paid again.</p>{% endif %}
+{% for message in get_flashed_messages() %}<p class="note" role="status">{{ message }}</p>{% endfor %}
+{% if problem %}<p class="note"><b>No tickets loaded.</b> {{ problem }}</p>{% else %}
+
+{% set approvals = views|selectattr("status", "equalto", "needs approval")|list %}
+{% set others = views|selectattr("status", "in", ["needs category check", "payment unclear", "stopped"])|list %}
+{% set new = views|selectattr("status", "equalto", "not started")|list %}
+{% if busy %}<p class="note" role="status">The agent is working. This page refreshes by itself.</p>
+{% elif new %}<p>{{ new|length }} ticket{{ "s are" if new|length != 1 else " is" }} ready. The agent will read them and stop before any payment.</p>
+<form method="post" action="{{ url_for('start') }}">{{ hidden() }}<button class="go">Run up to approval</button></form>{% endif %}
+
+<h2>Waiting for your approval ({{ approvals|length }})</h2>
+{% if approvals %}<div class="cards">{% for view in approvals %}
+<section class="card"><h3>{{ view.ticket.ticket_id }}</h3><div class="amount">{{ view['values'].amount_cents|money }}</div>
+{{ facts(view) }}<div class="actions">{{ button(view, "approve", "Approve " ~ view['values'].amount_cents|money, "go") }}{{ button(view, "reject", "Reject") }}</div></section>
+{% endfor %}</div>{% else %}<p class="soft">Nothing is waiting for approval.</p>{% endif %}
+
+{% if others %}<h2>Needs attention ({{ others|length }})</h2><div class="cards">{% for view in others %}
+<section class="card"><h3>{{ view.ticket.ticket_id }}: {{ view.status }}</h3>
+{% if view.status == "payment unclear" %}<div class="amount">{{ view['values'].amount_cents|money }}</div><p>A payment was started, but its result is unknown. Look up <code>refund-{{ view.ticket.ticket_id }}</code> with the payment provider before you choose.</p>
+{% elif view.status == "stopped" %}<p>It stopped at <code>{{ view.saved_step }}</code>{% if view.trace[-1].error %}: <span class="bad">{{ view.trace[-1].error }}</span>{% endif %}. Resuming continues from there.</p>
+{% else %}<p>The model thinks this isn't a refund request.</p>{% endif %}
+{{ facts(view) }}<div class="actions">
+{% if view.status == "payment unclear" %}{{ button(view, "paid", "It was paid") }}{{ button(view, "not-paid", "It wasn't, pay now") }}
+{% elif view.status == "stopped" %}{{ button(view, "resume", "Resume", "go") }}
+{% else %}<form method="post" action="{{ url_for('act', ticket_id=view.ticket.ticket_id, action='category') }}">{{ hidden(view) }}<select name="category" aria-label="Category">{% for name in categories %}<option value="{{ name }}"{% if name == "not_a_refund_request" %} selected{% endif %}>{{ name|replace("_", " ") }}</option>{% endfor %}</select> <button>Save</button></form>{% endif %}
+</div></section>{% endfor %}</div>{% endif %}
+
+{% set declined = views|selectattr("status", "equalto", "declined")|list %}
+{% if declined %}<h2>Declined ({{ declined|length }})</h2>{% for view in declined %}<p><b>{{ view.ticket.ticket_id }}</b>, shopper {{ view.ticket.shopper_id }}: asked for {{ view.ticket.requested_cents|money }}, but the order total is {{ view.ticket.total_cents|money }}.</p>{% endfor %}{% endif %}
+
+<h2>Step trace by ticket_id</h2>
+{% for view in views %}<details{% if view.status in ["needs approval", "payment unclear", "stopped"] and loop.first %} open{% endif %}><summary><b>{{ view.ticket.ticket_id }}</b> {{ view.status }}{% if view.status == "finished" %}, {{ "refunded " ~ view['values'].amount_cents|money if view['values'].refund_id else "no refund" }}{% endif %}</summary><div class="scroll">
+{% if view.status == "declined" %}<p>Declined for asking for more than the order total. It never went to the agent, so it has no checkpoints and can't be paid.</p>
+{% elif not view.trace %}<p class="soft">No checkpoints yet.</p>
+{% else %}<table><thead><tr><th>Step finished</th><th>Next step saved</th><th>What was saved</th><th>Checkpoint</th><th>Time (UTC)</th></tr></thead><tbody>
+{% for row in view.trace %}<tr><td><code>{{ row.finished }}</code></td><td><code>{{ row.next }}</code></td><td>{% for name, value in row.saved.items() %}<div>{{ name|replace("_cents", "")|replace("_", " ") }}: {{ value|money if name == "amount_cents" else value }}</div>{% else %}<span class="soft">nothing new</span>{% endfor %}{% if row.error %}<div class="bad">{{ row.next }} failed: {{ row.error }}</div>{% endif %}</td><td><code title="{{ row.checkpoint_id }}">…{{ row.checkpoint_id[-12:] }}</code></td><td>{{ row.time }}</td></tr>{% endfor %}
+</tbody></table>{% endif %}</div></details>{% endfor %}
+
+<h2>Payment ledger ({{ ledger|length }})</h2>
+{% if ledger %}<div class="card scroll"><table><thead><tr><th>Payment key</th><th>Order</th><th>Amount</th><th>Status</th></tr></thead><tbody>
+{% for row in ledger %}<tr><td><code>{{ row.key }}</code></td><td>{{ row.order_id }}</td><td>{{ row.amount_cents|money }}</td><td>{{ "paid (simulated)" if row.refund_id else "started, not confirmed" }}</td></tr>{% endfor %}
+</tbody></table></div>{% else %}<p class="soft">No payments yet. A payment only starts after you click Approve.</p>{% endif %}
+{% endif %}
+</main></body></html>

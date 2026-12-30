@@ -1,0 +1,23 @@
+# Free plan. Restarts erase the checkpoints and ledger: see README.
+services:
+  - type: web
+    name: refund-agent
+    runtime: python
+    plan: free
+    branch: live-page
+    autoDeployTrigger: "off"  # Only the approved version runs, until you deploy by hand.
+    buildCommand: pip install -r requirements.txt -r requirements-page.txt
+    # One worker: the page's locks live in a single process.
+    startCommand: gunicorn "live_page.app:create_app()" --workers 1 --threads 8 --timeout 120 --bind 0.0.0.0:$PORT
+    healthCheckPath: /healthz
+    envVars:
+      - key: OPENROUTER_API_KEY
+        sync: false  # Render asks for it. Never put the key in this file.
+      - key: OPENROUTER_MODEL
+        value: openrouter/free
+      - key: APP_PASSWORD
+        generateValue: true
+      - key: TICKETS_FILE
+        value: /etc/secrets/live-check.csv
+      - key: REFUND_DATA_DIR
+        value: data
