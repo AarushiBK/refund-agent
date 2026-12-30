@@ -6,11 +6,29 @@ import sys
 
 from langgraph.types import Command
 
-from .graph import open_graph, thread_config
+from .graph import MIDDLE_NODES, NODES, open_graph, thread_config
 
 
 def waiting_for_approval(snapshot) -> bool:
     return bool(snapshot.interrupts)
+
+
+def show_flowchart(snapshot) -> None:
+    names = list(NODES)
+    current = names.index(snapshot.next[0]) if snapshot.next else len(names)
+    for i, name in enumerate(names):
+        if i < current:
+            line = f"[x] {name}"
+        elif i > current:
+            line = f"[ ] {name}"
+        elif waiting_for_approval(snapshot):
+            line = f"[?] {name}  <- waiting for approval"
+        elif snapshot.tasks[0].error:
+            line = f"[!] {name}  <- failed"
+        else:
+            line = f"[ ] {name}  <- next"
+        print(line if i == 0 else f" |\n{line}")
+    print()
 
 
 def show(snapshot) -> None:
@@ -25,7 +43,7 @@ def show(snapshot) -> None:
 
 def run(args) -> None:
     config = thread_config(args.ticket_id)
-    with open_graph() as graph:
+    with open_graph(getattr(args, "fail_at", None)) as graph:
         snapshot = graph.get_state(config)
         exists = snapshot.created_at is not None
 
@@ -42,6 +60,7 @@ def run(args) -> None:
         elif not exists:
             sys.exit(f"No ticket {args.ticket_id}")
         elif args.command == "status":
+            show_flowchart(snapshot)
             show(snapshot)
             return
         elif args.command == "retry":
@@ -53,7 +72,12 @@ def run(args) -> None:
                 sys.exit(f"Ticket {args.ticket_id} is not waiting for approval")
             graph_input = Command(resume=args.command == "approve")
 
-        graph.invoke(graph_input, config, durability="sync")
+        for update in graph.stream(
+            graph_input, config, stream_mode="updates", durability="sync"
+        ):
+            for name in update:
+                if name in NODES:
+                    print(f"[x] {name}", flush=True)
         show(graph.get_state(config))
 
 
@@ -69,6 +93,10 @@ def main() -> None:
     ]:
         command = commands.add_parser(name, help=help_text)
         command.add_argument("ticket_id")
+        if name != "status":
+            command.add_argument(
+                "--fail-at", choices=MIDDLE_NODES, help="testing: make this step raise an error"
+            )
         if name == "start":
             command.add_argument("--order-id", required=True)
             command.add_argument("--email", required=True)

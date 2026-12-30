@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from langgraph.types import Command
 
-from refund_agent.graph import open_graph, thread_config
+from refund_agent.graph import MIDDLE_NODES, DeliberateFailure, open_graph, thread_config
 
 NODES = [
     "classify_ticket",
@@ -26,9 +26,9 @@ class RefundGraphTest(unittest.TestCase):
         patch.dict(os.environ, {"REFUND_DATA_DIR": tmp.name}).start()
         self.addCleanup(patch.stopall)
 
-    def invoke(self, ticket_id, graph_input):
+    def invoke(self, ticket_id, graph_input, fail_at=None):
         # Reopens the database each time, as separate CLI runs do.
-        with open_graph() as graph:
+        with open_graph(fail_at) as graph:
             graph.invoke(graph_input, thread_config(ticket_id), durability="sync")
             return graph.get_state(thread_config(ticket_id))
 
@@ -89,6 +89,34 @@ class RefundGraphTest(unittest.TestCase):
         done = self.invoke("T1", None)
         self.assertEqual(done.next, ())
         self.assertEqual(done.values["refund_id"], "refund-T1")
+
+    def test_fail_at_stops_at_that_step_and_can_be_retried(self):
+        for fail_at in MIDDLE_NODES:
+            with self.subTest(fail_at):
+                ticket_id = f"fail-{fail_at}"
+                with patch("refund_agent.services.create_refund", return_value="r1") as refund:
+                    if fail_at == "issue_refund":
+                        self.start(ticket_id)
+                        graph_input = Command(resume=True)
+                    else:
+                        graph_input = {
+                            "ticket_id": ticket_id,
+                            "order_id": "A100",
+                            "shopper_email": "sam@example.com",
+                            "message": "It arrived broken",
+                        }
+                    with self.assertRaises(DeliberateFailure):
+                        self.invoke(ticket_id, graph_input, fail_at)
+                    with open_graph() as graph:
+                        stopped = graph.get_state(thread_config(ticket_id))
+                    self.assertEqual(stopped.next, (fail_at,))
+                    refund.assert_not_called()
+
+                    done = self.invoke(ticket_id, None)
+                    if done.interrupts:
+                        done = self.invoke(ticket_id, Command(resume=True))
+                    self.assertEqual(done.next, ())
+                    refund.assert_called_once()
 
 
 if __name__ == "__main__":

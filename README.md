@@ -3,8 +3,11 @@
 A LangGraph workflow that takes a refund ticket from classification to a reply,
 pausing for a person before any refund is issued.
 
-```
-classify_ticket → check_order → decide_refund → approval_gate → issue_refund → notify_shopper
+```mermaid
+flowchart TD
+    START([start]) --> classify_ticket --> check_order --> decide_refund
+    decide_refund --> approval_gate["approval_gate (pauses for a person)"]
+    approval_gate --> issue_refund --> notify_shopper --> END([end])
 ```
 
 | Node | What it does |
@@ -73,6 +76,21 @@ python -m refund_agent approve T1    # or: reject T1
 
 If a step fails, such as a network error, fix the cause and run
 `python -m refund_agent retry T1`. It continues from the failed step.
+
+Each step is printed as it finishes, and `status` draws the flowchart with the
+ticket's current position.
+
+### Make a step fail on purpose
+
+`--fail-at` works with `start`, `approve`, `reject` and `retry`, and accepts any of the
+four middle steps. It affects only that one command.
+
+```sh
+python -m refund_agent start T2 --order-id A100 --email sam@example.com \
+  --message "The lamp arrived broken, I want my money back" --fail-at decide_refund
+python -m refund_agent status T2    # shows decide_refund as failed
+python -m refund_agent retry T2     # continues from decide_refund
+```
 
 ## Checkpoints
 
