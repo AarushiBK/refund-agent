@@ -9,6 +9,7 @@ class RefundState(TypedDict, total=False):
     order_id: str
     shopper_email: str
     message: str
+    requested_cents: int  # optional: less than the full order, or more
 
     # classify_ticket
     category: str
@@ -23,5 +24,9 @@ class RefundState(TypedDict, total=False):
     # issue_refund
     refund_id: str | None
     needs_human: bool  # a payment was started but its result is unknown
+    # hand_to_person
+    failed_step: str
+    failure: str
+    closed: bool
     # notify_shopper
     notification: str

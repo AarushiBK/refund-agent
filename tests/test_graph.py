@@ -92,16 +92,6 @@ class RefundGraphTest(unittest.TestCase):
         self.assertIsNotNone(self.invoke("T1", Command(resume=True)).values["refund_id"])
         self.assertIsNone(self.invoke("T2", Command(resume=True)).values["refund_id"])
 
-    def test_retry_after_failed_notification(self):
-        self.start()
-        self.send.side_effect = ConnectionError
-        with self.assertRaises(ConnectionError):
-            self.invoke("T1", Command(resume=True))
-        self.send.side_effect = None
-        done = self.invoke("T1", None)
-        self.assertEqual(done.next, ())
-        self.assertEqual(done.values["refund_id"], "refund-T1")
-
     def test_fail_at_stops_at_that_step_and_can_be_retried(self):
         for fail_at in MIDDLE_NODES:
             with self.subTest(fail_at):

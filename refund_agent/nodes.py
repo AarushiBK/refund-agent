@@ -1,15 +1,18 @@
-"""The six main graph nodes in the order they run, and the two side steps for people."""
+"""The six main graph nodes in the order they run, and the side steps for people."""
 
-from langgraph.types import interrupt
+from langgraph.errors import NodeError
+from langgraph.runtime import Runtime
+from langgraph.types import Command, interrupt
 
 from . import llm, services
+from .policies import call_with_limit
 from .state import RefundState
 
 REFUND_WINDOW_DAYS = 30
 
 
 def classify_ticket(state: RefundState) -> dict:
-    return {"category": llm.classify(state["message"])}
+    return {"category": call_with_limit("classify_ticket", llm.classify, state["message"])}
 
 
 def review_category(state: RefundState) -> dict:
@@ -28,7 +31,7 @@ def review_category(state: RefundState) -> dict:
 
 
 def check_order(state: RefundState) -> dict:
-    order = services.get_order(state["order_id"])
+    order = call_with_limit("check_order", services.get_order, state["order_id"])
     if order and order["email"].lower() != state["shopper_email"].lower():
         order = None  # Same result as a missing order, so we don't reveal it exists.
     return {"order": order}
@@ -54,10 +57,11 @@ def decide_refund(state: RefundState) -> dict:
     if days is not None and days > REFUND_WINDOW_DAYS:
         return deny(f"the order was delivered more than {REFUND_WINDOW_DAYS} days ago")
 
+    total = order["total_cents"]
     return {
         "decision": "refund",
         "reason": "the order is eligible under the refund policy",
-        "amount_cents": order["total_cents"],
+        "amount_cents": min(state.get("requested_cents", total), total),
     }
 
 
@@ -72,6 +76,7 @@ def approval_gate(state: RefundState) -> dict:
             "order": state["order"],
             "category": state["category"],
             "message": state["message"],
+            "requested_cents": state.get("requested_cents"),
             "amount_cents": state["amount_cents"],
         }
     )
@@ -80,12 +85,14 @@ def approval_gate(state: RefundState) -> dict:
     return {"approved": False, "reason": "the request was declined after review"}
 
 
-def issue_refund(state: RefundState) -> dict:
+def issue_refund(state: RefundState, runtime: Runtime | None = None) -> dict:
     if not state["approved"]:
         return {"refund_id": None, "needs_human": False}
+    # Above 1 only when the retry policy is repeating this step within one run.
+    retrying = runtime is not None and runtime.execution_info.node_attempt > 1
     try:
         refund_id = services.create_refund(
-            state["ticket_id"], state["order_id"], state["amount_cents"]
+            state["ticket_id"], state["order_id"], state["amount_cents"], retrying
         )
     except services.PaymentUnclear:
         return {"refund_id": None, "needs_human": True}
@@ -128,5 +135,33 @@ def notify_shopper(state: RefundState) -> dict:
         )
     else:
         text = f"We have not issued a refund for order {state['order_id']}: {state['reason']}."
-    services.send_message(state["shopper_email"], text)
+    services.notify_once(state["ticket_id"], state["shopper_email"], text)
     return {"notification": text}
+
+
+def give_up(state: RefundState, error: NodeError) -> Command:
+    """Runs when a step has used up its attempts, or hit an error not worth retrying."""
+    if error.node == "issue_refund":
+        # The payment may have gone out, so a person must check before anything else.
+        return Command(update={"refund_id": None, "needs_human": True}, goto="flag_for_human")
+    return Command(
+        update={"failed_step": error.node, "failure": f"{type(error.error).__name__}: {error.error}"[:300]},
+        goto="hand_to_person",
+    )
+
+
+def hand_to_person(state: RefundState) -> dict:
+    """Pause until a person retries the failed step or takes over the ticket."""
+    answer = None
+    while answer not in ("retry", "close"):
+        answer = interrupt(
+            {
+                "problem": f"{state['failed_step']} could not be completed.",
+                "error": state["failure"],
+                "ticket_id": state["ticket_id"],
+                "order_id": state["order_id"],
+                "message": state["message"],
+                "refund_id": state.get("refund_id"),
+            }
+        )
+    return {"closed": answer == "close"}

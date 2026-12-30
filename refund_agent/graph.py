@@ -7,6 +7,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 
 from . import nodes, services
+from .policies import retry_policy
 from .state import RefundState
 
 NODES = {
@@ -20,6 +21,7 @@ NODES = {
 MIDDLE_NODES = list(NODES)[1:-1]
 # Steps that only some tickets visit, and the main step each one follows.
 SIDE_NODES = {"review_category": "classify_ticket", "flag_for_human": "issue_refund"}
+GIVE_UP_NODE = "hand_to_person"  # Can follow any step except issue_refund.
 DURING_PAYMENT = "during_payment"
 FAIL_POINTS = [*MIDDLE_NODES, DURING_PAYMENT]
 
@@ -49,6 +51,10 @@ def after_flag_for_human(state: RefundState) -> str:
     return "notify_shopper" if state["refund_id"] else "issue_refund"
 
 
+def after_hand_to_person(state: RefundState) -> str:
+    return END if state["closed"] else state["failed_step"]
+
+
 def failing_node(name: str):
     def fail(state: RefundState) -> dict:
         raise DeliberateFailure(f"{name} failed on purpose (--fail-at)")
@@ -68,10 +74,18 @@ def build_graph(checkpointer, fail_at: str | None = None):
             steps[fail_at] = failing_node(fail_at)
     steps["review_category"] = nodes.review_category
     steps["flag_for_human"] = nodes.flag_for_human
+    steps[GIVE_UP_NODE] = nodes.hand_to_person
+    # --fail-at stands for the program crashing, which no policy can catch.
+    crashing = "issue_refund" if fail_at == DURING_PAYMENT else fail_at
 
     builder = StateGraph(RefundState)
     for name, node in steps.items():
-        builder.add_node(name, node)
+        if name in NODES and name != crashing:
+            builder.add_node(
+                name, node, retry_policy=retry_policy(name), error_handler=nodes.give_up
+            )
+        else:
+            builder.add_node(name, node)
     builder.add_edge(START, "classify_ticket")
     builder.add_conditional_edges(
         "classify_ticket", after_classify_ticket, ["review_category", "check_order"]
@@ -85,6 +99,9 @@ def build_graph(checkpointer, fail_at: str | None = None):
     )
     builder.add_conditional_edges(
         "flag_for_human", after_flag_for_human, ["issue_refund", "notify_shopper"]
+    )
+    builder.add_conditional_edges(
+        GIVE_UP_NODE, after_hand_to_person, [*(n for n in NODES if n != "issue_refund"), END]
     )
     builder.add_edge("notify_shopper", END)
     return builder.compile(checkpointer=checkpointer)

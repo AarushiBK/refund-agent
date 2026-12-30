@@ -56,12 +56,14 @@ def build_classifier():
             api_key="ollama",
             base_url=OLLAMA_BASE_URL,
             temperature=0,
+            max_retries=0,
         ).with_structured_output(TicketClassification, method="json_schema")
     return ChatOpenAI(
         model=require_env("OPENROUTER_MODEL"),
         api_key=require_env("OPENROUTER_API_KEY"),
         base_url=OPENROUTER_BASE_URL,
         temperature=0,
+        max_retries=0,  # The graph's retry policy handles this.
     ).with_structured_output(TicketClassification, method="function_calling")
 
 

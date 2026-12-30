@@ -13,6 +13,9 @@ flowchart TD
     issue_refund -. payment unclear .-> flag_for_human["flag_for_human (pauses for a person)"]
     flag_for_human -. was paid .-> notify_shopper
     flag_for_human -. was not paid .-> issue_refund
+    hand_to_person["hand_to_person (pauses for a person)"] -. retry .-> failed["the step that failed"]
+    failed -. out of attempts .-> hand_to_person
+    hand_to_person -. close .-> END
 ```
 
 | Node | What it does |
@@ -24,6 +27,7 @@ flowchart TD
 | `issue_refund` | Issues an approved refund, at most once per order. Otherwise does nothing. |
 | `review_category` | Side step: pauses for a person to check tickets the model thinks aren't refund requests. |
 | `flag_for_human` | Side step: pauses when a payment was started but its result is unknown. |
+| `hand_to_person` | Side step: pauses when any other step has used up its attempts. |
 | `notify_shopper` | Tells the shopper the outcome. |
 
 The order, payment and messaging systems are stand-ins in `refund_agent/services.py`:
@@ -114,13 +118,41 @@ python -m refund_agent status T2    # shows decide_refund as failed
 python -m refund_agent retry T2     # continues from decide_refund
 ```
 
+## When a step fails
+
+Settings are in `refund_agent/policies.py`. The wait doubles after each failure, plus up
+to a second of random delay.
+
+| Step | Attempts | First wait | Time limit per call | If it still fails |
+| --- | --- | --- | --- | --- |
+| `classify_ticket` | 4 | 1s | 30s | `hand_to_person` |
+| `check_order` | 4 | 0.5s | 10s | `hand_to_person` |
+| `decide_refund` | 3 | 0.5s | none, no service | `hand_to_person` |
+| `approval_gate` | 3 | 0.5s | none, no service | `hand_to_person` |
+| `issue_refund` | 3 | 2s | 20s | `flag_for_human` |
+| `notify_shopper` | 5 | 1s | 15s | `hand_to_person` |
+
+Retried: timeouts, dropped connections, a locked database, and HTTP 408, 429 and 5xx.
+Not retried: a wrong key or password (401, 403), bad requests, missing settings and bugs.
+Those go to a person after one attempt.
+
+```sh
+python -m refund_agent retry T1    # try the failed step again
+python -m refund_agent close T1    # take over by hand; sends the shopper nothing
+```
+
+Payments use the key `refund-<ticket_id>` and messages use `notify-<ticket_id>` on every
+attempt, so a provider that supports idempotency keys acts only once. The stand-ins do
+this in `data/simulated_provider.sqlite`, which counts requests per key.
+
 ## Preventing double refunds
 
 Before paying, `issue_refund` checks `data/refunds.sqlite`, which has one row per order:
 
 - **Already paid by this ticket:** returns the saved refund ID without paying again.
 - **Claimed by another ticket:** refuses.
-- **Started, but no result saved:** does not pay. The ticket goes to `flag_for_human`.
+- **Started, but the program stopped before saving a result:** does not pay. The ticket
+  goes to `flag_for_human`.
 
 For a flagged ticket, look up its `payment_key` with the payment provider, then run one of:
 
@@ -132,6 +164,25 @@ python -m refund_agent resolve T3 --not-paid    # it didn't: pay it now
 A real `send_payment` must pass the key to the provider, both so you can look it up and
 so the provider can reject a repeat. To try this, use `approve T3 --fail-at during_payment`
 and then `retry T3`.
+
+## Replaying recorded tickets
+
+```sh
+python -m refund_agent replay tickets.csv
+```
+
+Each ticket in the file runs from the start in its own process. The service behind the
+step that originally failed is swapped for a fake that raises the recorded error as many
+times in a row as before, and counts its calls. Tickets that crashed after approval crash
+during the payment instead, and are restarted.
+No model, payment or email service is contacted.
+
+`report.csv` and `report.md` are saved in a new folder under `data/replay/`. Outcomes are
+`finished`, `waiting for a person`, `hang` (over 60 seconds) or `unexpected error`.
+
+The replay does not test the model's judgement: categories come from the file, the
+approver follows its `needs_human_approval` column, and delivery dates, which the file
+lacks, are assumed in `refund_agent/replay.py`. CSV files are ignored by git.
 
 ## Checkpoints
 

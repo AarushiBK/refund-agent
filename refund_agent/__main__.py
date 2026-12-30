@@ -1,13 +1,15 @@
-"""Command line: python -m refund_agent {start,classify,approve,reject,resolve,retry,status,waiting}"""
+"""Command line: python -m refund_agent {start,classify,approve,reject,resolve,retry,close,status,waiting,replay}"""
 
 import argparse
 import json
 import sys
+from pathlib import Path
 
 from langgraph.types import Command
 
-from .graph import FAIL_POINTS, NODES, SIDE_NODES, open_graph, thread_config, ticket_ids
+from .graph import FAIL_POINTS, GIVE_UP_NODE, NODES, SIDE_NODES, open_graph, thread_config, ticket_ids
 from .llm import CATEGORIES
+from .replay import show_replay
 
 
 # What a ticket paused at each step needs, and the commands that continue it.
@@ -15,6 +17,7 @@ PAUSES = {
     "review_category": ("category needs checking", "classify {id} CATEGORY"),
     "approval_gate": ("refund needs approval", "approve {id}  or  reject {id}"),
     "flag_for_human": ("payment unclear", "resolve {id} --paid  or  resolve {id} --not-paid"),
+    "hand_to_person": ("a step kept failing", "retry {id}  or  close {id}"),
 }
 
 
@@ -28,9 +31,13 @@ def show_flowchart(snapshot) -> None:
     current = snapshot.next[0] if snapshot.next else None
     if current in SIDE_NODES:  # Side steps are only drawn when the ticket is there.
         names.insert(names.index(SIDE_NODES[current]) + 1, current)
+    elif current == GIVE_UP_NODE:
+        names.insert(names.index(snapshot.values["failed_step"]) + 1, current)
     position = names.index(current) if current else len(names)
     for i, name in enumerate(names):
-        if i < position:
+        if current == GIVE_UP_NODE and name == snapshot.values["failed_step"]:
+            line = f"[!] {name}  <- gave up"
+        elif i < position:
             line = f"[x] {name}"
         elif i > position:
             line = f"[ ] {name}"
@@ -57,6 +64,8 @@ def show(snapshot) -> None:
         print(f"Next: {PAUSES[step][1].format(id=ticket_id)}")
     elif snapshot.next:
         print(f"Stopped before {snapshot.next[0]}. Use retry to continue.")
+    elif snapshot.values.get("closed"):
+        print("Closed by a person. The shopper was not messaged.")
     else:
         print(f"Finished. Refund: {snapshot.values.get('refund_id') or 'none'}")
 
@@ -84,6 +93,10 @@ def run(args) -> None:
             show_waiting(graph)
         return
 
+    if args.command == "replay":
+        show_replay(args.file)
+        return
+
     config = thread_config(args.ticket_id)
     with open_graph(getattr(args, "fail_at", None)) as graph:
         snapshot = graph.get_state(config)
@@ -106,9 +119,16 @@ def run(args) -> None:
             show(snapshot)
             return
         elif args.command == "retry":
-            if snapshot.interrupts or not snapshot.next:
+            if paused_at(snapshot) == GIVE_UP_NODE:
+                graph_input = Command(resume="retry")
+            elif snapshot.interrupts or not snapshot.next:
                 sys.exit(f"Ticket {args.ticket_id} has no failed step to retry")
-            graph_input = None
+            else:
+                graph_input = None
+        elif args.command == "close":
+            if paused_at(snapshot) != GIVE_UP_NODE:
+                sys.exit(f"Ticket {args.ticket_id} has no failed step, so it can't be closed")
+            graph_input = Command(resume="close")
         elif args.command == "resolve":
             if paused_at(snapshot) != "flag_for_human":
                 sys.exit(f"Ticket {args.ticket_id} is not flagged for a person")
@@ -126,7 +146,7 @@ def run(args) -> None:
             graph_input, config, stream_mode="updates", durability="sync"
         ):
             for name in update:
-                if name in NODES or name in SIDE_NODES:
+                if name in PAUSES or name in NODES:
                     print(f"[x] {name}", flush=True)
         show(graph.get_state(config))
 
@@ -141,11 +161,16 @@ def main() -> None:
         ("reject", "reject a waiting refund"),
         ("resolve", "settle a refund flagged because its payment is unclear"),
         ("retry", "continue a ticket after a failed step"),
+        ("close", "take over a ticket whose step kept failing, and end it here"),
         ("status", "show where a ticket is"),
         ("waiting", "list every unfinished ticket"),
+        ("replay", "run recorded tickets from a CSV with all services faked"),
     ]:
         command = commands.add_parser(name, help=help_text)
         if name == "waiting":
+            continue
+        if name == "replay":
+            command.add_argument("file", type=Path)
             continue
         command.add_argument("ticket_id")
         if name != "status":
