@@ -1,0 +1,76 @@
+# Refund agent
+
+A LangGraph workflow that takes a refund ticket from classification to a reply,
+pausing for a person before any refund is issued.
+
+```
+classify_ticket → check_order → decide_refund → approval_gate → issue_refund → notify_shopper
+```
+
+| Node | What it does |
+| --- | --- |
+| `classify_ticket` | Asks the OpenRouter model for the ticket category. The only model call. |
+| `check_order` | Looks up the order and checks that the email matches. |
+| `decide_refund` | Applies the refund policy in code. |
+| `approval_gate` | Pauses for approval if a refund is due. Denials pass through. |
+| `issue_refund` | Issues an approved refund, at most once per order. Otherwise does nothing. |
+| `notify_shopper` | Tells the shopper the outcome. |
+
+The order, payment and messaging systems are stand-ins in `refund_agent/services.py`:
+orders come from `sample_orders.json`, refunds go to a local table, and messages are
+printed. **No real money moves** until you replace them.
+
+## Setup
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+Set these in your shell:
+
+| Variable | Required | Meaning |
+| --- | --- | --- |
+| `OPENROUTER_API_KEY` | yes | Your OpenRouter key |
+| `OPENROUTER_MODEL` | yes | An OpenRouter model id that supports tool calling |
+| `REFUND_DATA_DIR` | no | Where the databases go. Default: `data` in the current directory |
+
+To enter the key without leaving it in your shell history:
+
+```sh
+printf 'OpenRouter key: '; read -rs OPENROUTER_API_KEY; export OPENROUTER_API_KEY
+export OPENROUTER_MODEL='<provider>/<model>'
+```
+
+The key is read only from the environment. The app does not load `.env` files or
+write the key to disk.
+
+## Use
+
+```sh
+python -m refund_agent start T1 --order-id A100 --email sam@example.com \
+  --message "The lamp arrived broken, I want my money back"
+python -m refund_agent status T1
+python -m refund_agent approve T1    # or: reject T1
+```
+
+If a step fails, such as a network error, fix the cause and run
+`python -m refund_agent retry T1`. It continues from the failed step.
+
+## Checkpoints
+
+State is saved after each step in `data/checkpoints.sqlite`, with the ticket ID as
+LangGraph's `thread_id`, so a ticket can wait for approval across restarts. `start`
+refuses a ticket ID that already exists, because new input would restart the graph.
+
+The database holds shopper emails and messages in plain text. `data/` is in `.gitignore`.
+
+## Tests
+
+The tests replace the model call, so they need no key.
+
+```sh
+python -m unittest                                                          # all
+python -m unittest tests.test_graph.RefundGraphTest.test_nodes_run_in_order  # one
+```

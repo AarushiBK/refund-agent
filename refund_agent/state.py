@@ -1,0 +1,26 @@
+"""State shared by every node. Everything here is written to the checkpoint database."""
+
+from typing import TypedDict
+
+
+class RefundState(TypedDict, total=False):
+    # Input
+    ticket_id: str
+    order_id: str
+    shopper_email: str
+    message: str
+
+    # classify_ticket
+    category: str
+    # check_order: None when there is no such order for this shopper
+    order: dict | None
+    # decide_refund
+    decision: str  # "refund" | "deny"
+    reason: str
+    amount_cents: int
+    # approval_gate
+    approved: bool
+    # issue_refund
+    refund_id: str | None
+    # notify_shopper
+    notification: str

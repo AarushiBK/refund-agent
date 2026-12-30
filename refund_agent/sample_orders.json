@@ -1,0 +1,5 @@
+{
+  "A100": {"email": "sam@example.com", "item": "Desk lamp", "total_cents": 4500, "delivered_days_ago": 5},
+  "A101": {"email": "kim@example.com", "item": "Backpack", "total_cents": 8900, "delivered_days_ago": 90},
+  "A102": {"email": "lee@example.com", "item": "Headphones", "total_cents": 12900, "delivered_days_ago": null}
+}

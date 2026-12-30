@@ -1,0 +1,84 @@
+"""Command line: python -m refund_agent {start,approve,reject,retry,status}"""
+
+import argparse
+import json
+import sys
+
+from langgraph.types import Command
+
+from .graph import open_graph, thread_config
+
+
+def waiting_for_approval(snapshot) -> bool:
+    return bool(snapshot.interrupts)
+
+
+def show(snapshot) -> None:
+    if waiting_for_approval(snapshot):
+        print("Waiting for approval:")
+        print(json.dumps(snapshot.interrupts[0].value, indent=2))
+    elif snapshot.next:
+        print(f"Stopped before {snapshot.next[0]}. Use retry to continue.")
+    else:
+        print(f"Finished. Refund: {snapshot.values.get('refund_id') or 'none'}")
+
+
+def run(args) -> None:
+    config = thread_config(args.ticket_id)
+    with open_graph() as graph:
+        snapshot = graph.get_state(config)
+        exists = snapshot.created_at is not None
+
+        if args.command == "start":
+            # Invoking an existing thread with new input would restart the graph.
+            if exists:
+                sys.exit(f"Ticket {args.ticket_id} already exists. Use status to see it.")
+            graph_input = {
+                "ticket_id": args.ticket_id,
+                "order_id": args.order_id,
+                "shopper_email": args.email,
+                "message": args.message,
+            }
+        elif not exists:
+            sys.exit(f"No ticket {args.ticket_id}")
+        elif args.command == "status":
+            show(snapshot)
+            return
+        elif args.command == "retry":
+            if waiting_for_approval(snapshot) or not snapshot.next:
+                sys.exit(f"Ticket {args.ticket_id} has no failed step to retry")
+            graph_input = None
+        else:
+            if not waiting_for_approval(snapshot):
+                sys.exit(f"Ticket {args.ticket_id} is not waiting for approval")
+            graph_input = Command(resume=args.command == "approve")
+
+        graph.invoke(graph_input, config, durability="sync")
+        show(graph.get_state(config))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="refund_agent")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, help_text in [
+        ("start", "process a new ticket"),
+        ("approve", "approve a waiting refund"),
+        ("reject", "reject a waiting refund"),
+        ("retry", "continue a ticket after a failed step"),
+        ("status", "show where a ticket is"),
+    ]:
+        command = commands.add_parser(name, help=help_text)
+        command.add_argument("ticket_id")
+        if name == "start":
+            command.add_argument("--order-id", required=True)
+            command.add_argument("--email", required=True)
+            command.add_argument("--message", required=True)
+    args = parser.parse_args()
+    try:
+        run(args)
+    except RuntimeError as error:
+        sys.exit(f"Error: {error}")
+
+
+if __name__ == "__main__":
+    main()
