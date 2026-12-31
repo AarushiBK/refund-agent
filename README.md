@@ -41,8 +41,8 @@ repo because they hold shopper data, so the results are copied here.
 
 ### Recorded tickets that prove it
 
-I chose these three from the 40-ticket replay. The replay was run on 31 December 2026 (UTC)
-with the code on `main`.
+I chose these three from the 40-ticket replay. This table is from `main`, run on 31 December
+2026 (UTC). The numbers for the released version are in the next section.
 
 | Ticket | What happened in the recorded run | Payment requests | `payments_made` | Crashes | How the replay ended |
 | --- | --- | --- | --- | --- | --- |
@@ -56,17 +56,51 @@ with the code on `main`.
 - **RT-1031 proves a retry doesn't pay again.** The payment went out but the reply was lost,
   so the agent asked twice. Both requests used the key `refund-RT-1031`, and the provider
   paid once. This relies on the provider honouring repeated keys, as the simulated one does.
-- **RT-1005 is the clean case.** Nothing had been paid when the error happened, so the retry
+- **RT-1005 is the clean case on `main`.** Nothing had been paid when the error happened, so the retry
   paid once and the ticket finished without a person. It shows the checks don't block a
   refund that is still owed. Every ticket in the file has a recorded error, so this is the
   closest to an ordinary run.
 
-Across all 40 tickets, none was paid more than once: 28 finished and 12 waited for a person.
+Across all 40 tickets on `main`, none was paid more than once: 28 finished and 12 waited for
+a person.
+
+### v1.0.0 next to main
+
+`v1.0.0` is the version that ships. I checked out the tag and ran the same three tickets and
+the `LIVE-1` crash on both versions on 31 December 2026 (UTC).
+
+| Ticket | `payments_made`, v1.0.0 | `payments_made`, main | Where v1.0.0 stopped | Where main stopped |
+| --- | --- | --- | --- | --- |
+| RT-1010 | **1** | **1** | Waiting for a person | Waiting for a person |
+| RT-1031 | **1** | **1** | Waiting for a person | Finished |
+| RT-1005 | **0** | **1** | Waiting for a person | Finished |
+| LIVE-1, before `resolve` | **0** | **0** | Waiting for a person | Waiting for a person |
+| LIVE-1, after `resolve` | **1** | **1** | Finished | Finished |
+
+**Why they differ:** v1.0.0 tries a payment once and sends any unclear result to a person.
+`main` tries up to 3 times. So on v1.0.0 RT-1005 is not paid automatically: the shopper is
+still owed the money until a person answers.
+
+I then answered the three waiting tickets on v1.0.0, based on whether the replay had paid:
+
+| Ticket | Answer | Paid before the answer | Paid after the answer | Total payments | Refund ID |
+| --- | --- | --- | --- | --- | --- |
+| RT-1010 | `--paid` | 1 | 0 | **1** | `refund-RT-1010` |
+| RT-1031 | `--paid` | 1 | 0 | **1** | `refund-RT-1031` |
+| RT-1005 | `--not-paid` | 0 | 1 | **1** | `refund-RT-1005` |
+
+All three finished. On v1.0.0 this depends on the person's answer being right: `--not-paid`
+for a payment that did go out would send it again. That's why they check with the payment
+provider first.
+
+v1.0.0 doesn't record payment requests itself. For `LIVE-1` and the answers above, a small
+wrapper outside the code counted them.
 
 ### Live crash 1: stopped before the payment was sent
 
 Ticket `LIVE-1`, a made-up $45.00 refund for a sample order, run on 31 December 2026 (UTC)
-with a real model (`gemma3:4b`).
+with a real model (`gemma3:4b`). The output below is from `main`. v1.0.0 stopped and finished
+in the same places.
 
 | | Result |
 | --- | --- |
@@ -129,7 +163,8 @@ The payment provider's record (`data/simulated_provider.sqlite`) at the end:
 Ticket `RT-1045` ($212.40) from the live-check file, run on 31 December 2026 (UTC) with the
 approval page from the
 [`live-page` branch](https://github.com/AarushiBK/refund-agent/tree/live-page) on a local
-server. The page's **Approve + simulate crash** button killed the server process.
+server. The page runs the unchanged v1.0.0 agent. Its **Approve + simulate crash** button
+killed the server process.
 
 | | Result |
 | --- | --- |
@@ -149,6 +184,32 @@ The step trace, times in UTC:
 | 00:36:58 | **Payment skipped** | refund-RT-1045 is already in the ledger, so nothing was paid |
 | 00:36:58 | `issue_refund` | refund ID refund-RT-1045 |
 | 00:36:58 | `notify_shopper` | shopper told |
+
+#### Check it yourself on the live page
+
+No terminal needed. It takes about 5 minutes, and no real money moves. Ask the project owner
+for the password first.
+
+1. **Get the tickets ready.** Open the [live page](https://refund-agent-2qoe.onrender.com),
+   which can take a minute to wake up. Click **Sign in** at the top right, using any user name.
+   Click **Run up to approval** and wait for the cards.
+2. **Crash it.** On the RT-1045 card, click **Approve + simulate crash**. After a few seconds,
+   RT-1045 should be under **Needs attention**, marked **stopped**. If you see an error page,
+   wait a moment and open the live page again. Under **Payment ledger**, look for
+   `refund-RT-1045` and **$212.40**. That is the one payment.
+3. **Resume it.** Click **Resume** on the same card. RT-1045 should now say **finished,
+   refunded $212.40**.
+4. **Confirm nothing was paid again.** Under **Step trace**, open RT-1045 and read down. You
+   should see **Crash (simulated)**, then **Resume**, then **Payment skipped**, once each. The
+   **Payment ledger** should still show `refund-RT-1045` once, for $212.40.
+
+**Only one payment went out if you see "Payment skipped" after "Resume".** Look for that line
+and don't rely on the ledger alone, because the ledger only ever keeps one line per order. If
+"Payment skipped" is missing, don't approve anything else, and tell the project owner.
+
+If RT-1045 isn't waiting for approval, use any other card. Its ticket number and amount
+replace the ones above. The page forgets everything after 15 minutes without visitors, so do
+all four steps in one go.
 
 ## Setup
 
