@@ -17,6 +17,7 @@ code { font:0.88em ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap
 .bar > div, main { max-width:1240px; margin:0 auto; padding:0 24px }
 .bar > div { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; padding-block:14px }
 h1 { font-size:1.15rem; font-weight:650 }
+a { color:inherit; font-size:.9rem; font-weight:600; text-underline-offset:3px }
 .version { background:var(--tint); color:var(--ink); font-weight:650; border-radius:6px; padding:2px 9px }
 .bar .soft { font-size:.87rem } .bar .process { margin-left:auto; font-variant-numeric:tabular-nums }
 main { padding-block:24px 64px }
@@ -60,16 +61,19 @@ li.crash .event, li.resume .event, li.skipped .event { border-radius:8px; paddin
 </head>
 <body>
 {% macro hidden(view=none) %}<input type="hidden" name="token" value="{{ token }}">{% if view %}<input type="hidden" name="checkpoint" value="{{ view.checkpoint_id }}">{% endif %}{% endmacro %}
-{% macro button(view, action, label, class="") %}<form method="post" action="{{ url_for('act', ticket_id=view.ticket.ticket_id, action=action) }}">{{ hidden(view) }}<button class="{{ class }}">{{ label }}</button></form>{% endmacro %}
+{% macro button(view, action, label, class="") %}{% if owner %}<form method="post" action="{{ url_for('act', ticket_id=view.ticket.ticket_id, action=action) }}">{{ hidden(view) }}<button class="{{ class }}">{{ label }}</button></form>{% endif %}{% endmacro %}
+{# Visitors only see these saved values. Anything else could identify a shopper. #}
+{% set public_values = ["category", "order", "decision", "reason", "amount_cents", "approved", "refund_id", "needs_human"] %}
 {% macro facts(view) %}<dl>
-<dt>Shopper</dt><dd>{{ view.ticket.shopper_id }}</dd>
-<dt>Order</dt><dd>{{ view.ticket.order_id }}, total {{ view.ticket.total_cents|money }}</dd>
+{% if owner %}<dt>Shopper</dt><dd>{{ view.ticket.shopper_id }}</dd>
+<dt>Order</dt><dd>{{ view.ticket.order_id }}, total {{ view.ticket.total_cents|money }}</dd>{% else %}<dt>Order total</dt><dd>{{ view.ticket.total_cents|money }}</dd>{% endif %}
 {% if view['values'].category %}<dt>Category</dt><dd>{{ view['values'].category|replace("_", " ") }}</dd>{% endif %}
 <dt>Saved step</dt><dd><code>{{ view.saved_step }}</code></dd>
-</dl><p class="message">“{{ view.ticket.message }}”</p>{% endmacro %}
+</dl>{% if owner %}<p class="message">“{{ view.ticket.message }}”</p>{% endif %}{% endmacro %}
 
-<header class="bar"><div><h1>Refund agent</h1><span class="version">{{ version }}</span><span class="soft">Payments are simulated. No real money moves.</span><span class="soft process">Server process {{ process }}</span></div></header>
+<header class="bar"><div><h1>Refund agent</h1><span class="version">{{ version }}</span><span class="soft">Payments are simulated. No real money moves.</span><span class="soft process">Server process {{ process }}</span>{% if owner %}<span class="chip">signed in</span>{% else %}<a href="{{ url_for('sign_in') }}">Sign in</a>{% endif %}</div></header>
 <main>
+{% if not owner %}<p class="note">You're viewing only. Approving tickets needs a sign-in, and shopper details are hidden.</p>{% endif %}
 {% if temporary %}<p class="note warn"><b>Storage here is temporary.</b> A restart erases the checkpoints and the ledger, so tickets start over and could be paid again.</p>{% endif %}
 {% for message in get_flashed_messages() %}<p class="note" role="status">{{ message }}</p>{% endfor %}
 {% if problem %}<p class="note warn"><b>No tickets loaded.</b> {{ problem }}</p>{% else %}
@@ -80,7 +84,7 @@ li.crash .event, li.resume .event, li.skipped .event { border-radius:8px; paddin
 {% set declined = views|selectattr("status", "equalto", "declined")|list %}
 {% if busy %}<p class="note" role="status">The agent is working. This page refreshes by itself.</p>
 {% elif new %}<div class="start"><p>{{ new|length }} ticket{{ "s are" if new|length != 1 else " is" }} ready. The agent will read them and stop before any payment.</p>
-<form method="post" action="{{ url_for('start') }}">{{ hidden() }}<button class="go">Run up to approval</button></form></div>{% endif %}
+{% if owner %}<form method="post" action="{{ url_for('start') }}">{{ hidden() }}<button class="go">Run up to approval</button></form>{% endif %}</div>{% endif %}
 
 <div class="layout"><div>
 {% if others %}<section class="group"><h2>Needs attention <span>{{ others|length }}</span></h2><div class="cards">{% for view in others %}
@@ -88,17 +92,17 @@ li.crash .event, li.resume .event, li.skipped .event { border-radius:8px; paddin
 {% if view.status == "payment unclear" %}<div class="amount">{{ view['values'].amount_cents|money }}</div><p>A payment was started, but its result is unknown. Look up <code>refund-{{ view.ticket.ticket_id }}</code> with the payment provider before you choose.</p>
 {% elif view.status == "stopped" %}<p>It stopped at <code>{{ view.saved_step }}</code>{% set errors = view.trace|selectattr("error")|map(attribute="error")|list %}{% if errors %}: <span class="bad">{{ errors[-1] }}</span>{% endif %}. {% if view.in_ledger %}<b>refund-{{ view.ticket.ticket_id }}</b> is already in the ledger, so resuming won't pay again.{% else %}Resuming continues from there.{% endif %}</p>
 {% else %}<p>The model thinks this isn't a refund request.</p>{% endif %}
-{{ facts(view) }}<div class="actions">
+{{ facts(view) }}{% if owner %}<div class="actions">
 {% if view.status == "payment unclear" %}{{ button(view, "paid", "It was paid") }}{{ button(view, "not-paid", "It wasn't, pay now") }}
 {% elif view.status == "stopped" %}{{ button(view, "resume", "Resume", "go") }}
 {% else %}<form method="post" action="{{ url_for('act', ticket_id=view.ticket.ticket_id, action='category') }}">{{ hidden(view) }}<select name="category" aria-label="Category">{% for name in categories %}<option value="{{ name }}"{% if name == "not_a_refund_request" %} selected{% endif %}>{{ name|replace("_", " ") }}</option>{% endfor %}</select> <button>Save</button></form>{% endif %}
-</div></div>{% endfor %}</div></section>{% endif %}
+</div>{% endif %}</div>{% endfor %}</div></section>{% endif %}
 
-<section class="group"><h2>Waiting for your approval <span>{{ approvals|length }}</span></h2>
+<section class="group"><h2>Waiting for {{ "your " if owner }}approval <span>{{ approvals|length }}</span></h2>
 {% if approvals %}<div class="cards">{% for view in approvals %}
 <div class="card"><div class="head"><h3>{{ view.ticket.ticket_id }}</h3><div class="amount">{{ view['values'].amount_cents|money }}</div></div>
-{{ facts(view) }}<div class="actions">{{ button(view, "approve", "Approve " ~ view['values'].amount_cents|money, "go") }}{{ button(view, "reject", "Reject") }}</div>
-<div class="test-row">{{ button(view, "approve-and-crash", "Approve + simulate crash", "test") }}</div></div>
+{{ facts(view) }}{% if owner %}<div class="actions">{{ button(view, "approve", "Approve " ~ view['values'].amount_cents|money, "go") }}{{ button(view, "reject", "Reject") }}</div>
+<div class="test-row">{{ button(view, "approve-and-crash", "Approve + simulate crash", "test") }}</div>{% endif %}</div>
 {% endfor %}</div>{% else %}<p class="soft">Nothing is waiting for approval.</p>{% endif %}</section>
 
 <section class="group"><h2>Step trace by ticket_id</h2><div class="traces">
@@ -108,7 +112,7 @@ li.crash .event, li.resume .event, li.skipped .event { border-radius:8px; paddin
 {% else %}<ol>
 {% for row in view.trace %}{% if row.event %}<li class="{{ row.event }}"><div class="event"><div class="line"><b>{{ {"crash": "Crash (simulated)", "resume": "Resume", "skipped": "Payment skipped"}[row.event] }}</b><time>{{ row.time }} UTC</time></div><div class="saved">{{ row.detail }}</div></div></li>
 {% else %}<li><div class="line"><b><code>{{ row.finished }}</code></b><time>{{ row.time }} UTC</time></div>
-{% for name, value in row.saved.items() %}<div class="saved"><span class="soft">{{ name|replace("_cents", "")|replace("_", " ") }}:</span> {{ value|money if name == "amount_cents" else value }}</div>{% endfor %}
+{% for name, value in row.saved.items() %}<div class="saved"><span class="soft">{{ name|replace("_cents", "")|replace("_", " ") }}:</span> {% if owner or name in public_values %}{{ value|money if name == "amount_cents" else value }}{% else %}<span class="soft">hidden from visitors</span>{% endif %}</div>{% endfor %}
 <div class="meta">Checkpoint <code title="{{ row.checkpoint_id }}">…{{ row.checkpoint_id[-12:] }}</code>, next step <code>{{ row.next }}</code></div>
 {% if row.error %}<div class="saved bad">{{ row.next }} failed: {{ row.error }}</div>{% endif %}</li>{% endif %}
 {% endfor %}</ol>{% endif %}</div></details>{% endfor %}
@@ -117,9 +121,9 @@ li.crash .event, li.resume .event, li.skipped .event { border-radius:8px; paddin
 
 <aside>
 <section class="group"><h2>Payment ledger <span>{{ ledger|length }}</span></h2>
-{% if ledger %}<div class="card">{% for row in ledger %}<div class="item"><div class="head"><code>{{ row.key }}</code><b>{{ row.amount_cents|money }}</b></div><p class="soft">{{ row.order_id }}, {{ "paid (simulated)" if row.refund_id else "started, not confirmed" }}</p></div>{% endfor %}</div>
+{% if ledger %}<div class="card">{% for row in ledger %}<div class="item"><div class="head"><code>{{ row.key }}</code><b>{{ row.amount_cents|money }}</b></div><p class="soft">{% if owner %}{{ row.order_id }}, {% endif %}{{ "paid (simulated)" if row.refund_id else "started, not confirmed" }}</p></div>{% endfor %}</div>
 {% else %}<p class="soft">No payments yet. A payment only starts after you click Approve.</p>{% endif %}</section>
-{% if declined %}<section class="group"><h2>Declined <span>{{ declined|length }}</span></h2><div class="card">{% for view in declined %}<div class="item"><div class="head"><b>{{ view.ticket.ticket_id }}</b><span class="soft">{{ view.ticket.shopper_id }}</span></div><p class="soft">asked for {{ view.ticket.requested_cents|money }}, but the order total is {{ view.ticket.total_cents|money }}</p></div>{% endfor %}</div></section>{% endif %}
+{% if declined %}<section class="group"><h2>Declined <span>{{ declined|length }}</span></h2><div class="card">{% for view in declined %}<div class="item"><div class="head"><b>{{ view.ticket.ticket_id }}</b>{% if owner %}<span class="soft">{{ view.ticket.shopper_id }}</span>{% endif %}</div><p class="soft">asked for {{ view.ticket.requested_cents|money }}, but the order total is {{ view.ticket.total_cents|money }}</p></div>{% endfor %}</div></section>{% endif %}
 </aside></div>
 {% endif %}
 </main></body></html>

@@ -33,12 +33,16 @@ def create_app() -> Flask:
     except tickets.WrongFile as error:
         problem = str(error)
 
+    def signed_in() -> bool:
+        given = request.authorization.password if request.authorization else None
+        return hmac.compare_digest((given or "").encode(), password.encode())
+
     @app.before_request
     def protect():
-        if request.endpoint == "health":
+        # Anyone may look at the page. Everything else needs the password.
+        if request.endpoint in ("health", "page") and request.method in ("GET", "HEAD"):
             return None
-        given = request.authorization.password if request.authorization else None
-        if not hmac.compare_digest((given or "").encode(), password.encode()):
+        if not signed_in():
             return Response("Password needed", 401, {"WWW-Authenticate": 'Basic realm="Refunds"'})
         # Stops another website from submitting these forms with your saved password.
         if request.method == "POST" and not hmac.compare_digest(
@@ -51,6 +55,7 @@ def create_app() -> Flask:
     def headers(response):
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Robots-Tag"] = "noindex"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
@@ -62,9 +67,13 @@ def create_app() -> Flask:
     def health():
         return "ok"
 
+    @app.get("/sign-in")
+    def sign_in():
+        return redirect(url_for("page"), 303)
+
     @app.get("/")
     def page():
-        views, rows = [], []
+        views, rows, owner = [], [], signed_in()
         if runner:
             with open_graph() as graph:
                 views = [runner.view(graph, ticket) for ticket in runner.tickets.values()]
@@ -79,7 +88,8 @@ def create_app() -> Flask:
             busy=bool(runner) and (runner.starting or any(v["status"] == "running" for v in views)),
             temporary=agent.storage_is_temporary(),
             categories=CATEGORIES,
-            token=form_token,
+            owner=owner,
+            token=form_token if owner else "",
         )
 
     def done(changed: bool):

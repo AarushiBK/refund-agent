@@ -148,6 +148,8 @@ and then `retry T3`.
   checkpoint, and `issue_refund` finds the ledger entry and doesn't pay again. The crash,
   the resume and the skipped payment each get their own line in the trace.
 - The trace shows every saved checkpoint for each `ticket_id`.
+- Anyone with the link can view the page. Every button needs the password, and shopper
+  IDs, order numbers and messages are hidden until you sign in.
 - Payments and messages are simulated, and delivery dates are assumed.
 
 ### Run it on your computer
@@ -177,7 +179,8 @@ Render asks for `OPENROUTER_API_KEY` when you create the Blueprint. Then, under 
 service's Environment settings:
 
 1. Add a secret file named `live-check.csv` and paste in the ticket file's contents.
-2. Copy the generated `APP_PASSWORD`. Any user name works with it.
+2. Copy the generated `APP_PASSWORD`. Click **Sign in** on the page and use it with any
+   user name.
 
 ## Replaying recorded tickets
 

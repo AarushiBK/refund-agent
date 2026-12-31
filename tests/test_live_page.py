@@ -118,13 +118,37 @@ class LivePageTest(unittest.TestCase):
         self.start()
         form = self.form("T1")
         stranger = create_app().test_client()
-        self.assertEqual(stranger.get("/").status_code, 401)
-        self.assertEqual(stranger.post("/tickets/T1/approve", data=form).status_code, 401)
+        self.assertEqual(stranger.get("/sign-in").status_code, 401)
+        self.assertEqual(self.client.get("/sign-in").status_code, 303)
+        actions = ["approve", "reject", "approve-and-crash", "resume", "paid", "not-paid", "category"]
+        for path in ["/start", "/"] + [f"/tickets/T1/{action}" for action in actions]:
+            self.assertEqual(stranger.post(path, data=form).status_code, 401, path)
         self.assertEqual(stranger.get("/healthz").status_code, 200)
         del form["token"]
         self.assertEqual(self.client.post("/tickets/T1/approve", data=form).status_code, 403)
         self.assertEqual(self.client.get("/tickets/T1/approve").status_code, 405)
         self.assertEqual(self.payments, [])
+
+    def test_visitors_can_look_but_not_act_or_see_shopper_details(self):
+        stranger = create_app().test_client()
+        private = ["SH-T", "SH-TOO", "ORD-T", "Made-up test ticket", "<form", "<button", 'name="token"']
+        self.assertNotIn("<form", self.html(stranger))  # Before the run.
+        self.start()
+        before = self.html(stranger)
+        self.client.post("/tickets/T1/approve", data=self.form("T1"))
+        with patch.object(services, "send_payment", side_effect=ConnectionError):
+            self.client.post("/tickets/T2/approve", data=self.form("T2"))
+        after = self.html(stranger)
+        for text in ["$50.00", "$20.00", "v1.0.0", "<code>approval_gate</code>", "Sign in"]:
+            self.assertIn(text, before)
+        for text in ["refund-T1", "payment unclear", "hidden from visitors"]:
+            self.assertIn(text, after)
+        for text in private:
+            self.assertNotIn(text, before)
+            self.assertNotIn(text, after)
+        self.assertIn("We have refunded $50.00 for order ORD-T1", self.html())
+        wrong = {"Authorization": "Basic " + base64.b64encode(b"me:wrong").decode()}
+        self.assertNotIn("<form", stranger.get("/", headers=wrong).get_data(as_text=True))
 
     def test_no_payment_before_approve(self):
         self.html()
