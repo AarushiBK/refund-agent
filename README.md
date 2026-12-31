@@ -34,6 +34,122 @@ The order, payment and messaging systems are stand-ins in `refund_agent/services
 orders come from `sample_orders.json`, refunds go to a local table, and messages are
 printed. **No real money moves** until you replace them.
 
+## Results: does each ticket pay once?
+
+Payments are simulated. The recorded ticket file and the `data/` folder are not in this
+repo because they hold shopper data, so the results are copied here.
+
+### Recorded tickets that prove it
+
+I chose these three from the 40-ticket replay. The replay was run on 31 December 2026 (UTC)
+with the code on `main`.
+
+| Ticket | What happened in the recorded run | Payment requests | `payments_made` | Crashes | How the replay ended |
+| --- | --- | --- | --- | --- | --- |
+| **RT-1010** ($275.00) | Crashed after approval, `payment_attempted_in_original_run` true | 1 | **1** | 1 | Waiting for a person |
+| **RT-1031** ($79.95) | Error 500 after the payment was attempted | 2 | **1** | 0 | Finished |
+| **RT-1005** ($54.25) | Error 500 before any payment was attempted | 1 | **1** | 0 | Finished |
+
+- **RT-1010 proves a restart doesn't pay again.** The money had gone out when the program
+  crashed. After the restart, `issue_refund` found the unfinished ledger row, sent no second
+  request, and asked a person to check.
+- **RT-1031 proves a retry doesn't pay again.** The payment went out but the reply was lost,
+  so the agent asked twice. Both requests used the key `refund-RT-1031`, and the provider
+  paid once. This relies on the provider honouring repeated keys, as the simulated one does.
+- **RT-1005 is the clean case.** Nothing had been paid when the error happened, so the retry
+  paid once and the ticket finished without a person. It shows the checks don't block a
+  refund that is still owed. Every ticket in the file has a recorded error, so this is the
+  closest to an ordinary run.
+
+Across all 40 tickets, none was paid more than once: 28 finished and 12 waited for a person.
+
+### Live crash 1: stopped before the payment was sent
+
+Ticket `LIVE-1`, a made-up $45.00 refund for a sample order, run on 31 December 2026 (UTC)
+with a real model (`gemma3:4b`).
+
+| | Result |
+| --- | --- |
+| Where it stopped | `issue_refund`, after approval. The order was reserved, but no payment had been sent. |
+| After `retry` | It did not pay. It paused at `flag_for_human` with "payment unclear". |
+| What was resolved | The provider had no record of `refund-LIVE-1`, so the answer was `--not-paid`. |
+| Refund ID | `refund-LIVE-1` |
+| Payments made | **1**, from 1 request |
+| How it finished | Finished, and the shopper was messaged once |
+
+```console
+$ python -m refund_agent approve LIVE-1 --fail-at during_payment
+[x] approval_gate
+Error: crashed during payment on purpose (--fail-at)
+
+$ python -m refund_agent retry LIVE-1
+[x] issue_refund
+Waiting for a person: payment unclear
+...
+Next: resolve LIVE-1 --paid  or  resolve LIVE-1 --not-paid
+
+$ python -m refund_agent resolve LIVE-1 --not-paid
+[x] flag_for_human
+[x] issue_refund
+[message to sam@example.com] We have refunded $45.00 for order A100. Reference: refund-LIVE-1.
+[x] notify_shopper
+Finished. Refund: refund-LIVE-1
+
+$ python -m refund_agent status LIVE-1
+[x] classify_ticket
+ |
+[x] check_order
+ |
+[x] decide_refund
+ |
+[x] approval_gate
+ |
+[x] issue_refund
+ |
+[x] notify_shopper
+
+Finished. Refund: refund-LIVE-1
+```
+
+The ledger row (`data/refunds.sqlite`), before and after `resolve`:
+
+| | order_id | ticket_id | amount_cents | refund_id |
+| --- | --- | --- | --- | --- |
+| Before | A100 | LIVE-1 | 4500 | empty |
+| After | A100 | LIVE-1 | 4500 | refund-LIVE-1 |
+
+The payment provider's record (`data/simulated_provider.sqlite`) at the end:
+
+| key | detail | requests |
+| --- | --- | --- |
+| refund-LIVE-1 | refund $45.00 for A100 | 1 |
+
+### Live crash 2: stopped after the payment was saved
+
+Ticket `RT-1045` ($212.40) from the live-check file, run on 31 December 2026 (UTC) with the
+approval page from the
+[`live-page` branch](https://github.com/AarushiBK/refund-agent/tree/live-page) on a local
+server. The page's **Approve + simulate crash** button killed the server process.
+
+| | Result |
+| --- | --- |
+| Where it stopped | `issue_refund`, after the payment was in the ledger but before the next checkpoint |
+| What was resolved | Nothing to decide. **Resume** found the ledger row and skipped the payment. |
+| Refund ID | `refund-RT-1045` |
+| Payments made | **1**. The ledger had one row after the crash, and still one after pressing Resume twice. |
+| How it finished | Finished, refunded $212.40 |
+
+The step trace, times in UTC:
+
+| Time | Step | Saved |
+| --- | --- | --- |
+| 00:36:53 | `approval_gate` | approved |
+| 00:36:53 | **Crash (simulated)** | refund-RT-1045 was written to the ledger, but the checkpoint after issue_refund was not saved |
+| 00:36:58 | **Resume** | reloaded the checkpoint, continuing at issue_refund |
+| 00:36:58 | **Payment skipped** | refund-RT-1045 is already in the ledger, so nothing was paid |
+| 00:36:58 | `issue_refund` | refund ID refund-RT-1045 |
+| 00:36:58 | `notify_shopper` | shopper told |
+
 ## Setup
 
 ```sh
@@ -163,7 +279,8 @@ python -m refund_agent resolve T3 --not-paid    # it didn't: pay it now
 
 A real `send_payment` must pass the key to the provider, both so you can look it up and
 so the provider can reject a repeat. To try this, use `approve T3 --fail-at during_payment`
-and then `retry T3`.
+and then `retry T3`. That switch stops the program before the payment is sent, so the right
+answer is `--not-paid`. See the results above for a full run.
 
 ## Replaying recorded tickets
 
